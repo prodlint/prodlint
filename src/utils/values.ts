@@ -113,6 +113,14 @@ function valuesOf(program: Node): Values {
   // The calls that look something up, with what they look up
   const lookUps: { list: Node; of: Node }[] = []
 
+  // Whether something sets a name to a list or an object. Once a name: it can be set, and named, thousands of times
+  const collections = new Map<Binding, boolean>()
+  const isCollection = (binding: Binding): boolean => {
+    let is = collections.get(binding)
+    if (is === undefined) collections.set(binding, is = binding.values.some(value => /^(?:Array|Object|New)Expression$/.test(unwrapExpression(value.node).type)))
+    return is
+  }
+
   walkAST(program, (node, parent) => {
     if (node.type === 'Identifier' && parent) {
       const binding = bound.get(node)
@@ -121,7 +129,7 @@ function valuesOf(program: Node): Values {
         if (calls) calls.push(parent.arguments)
         else callsOf.set(binding, [parent.arguments])
       } else if (binding && !('id' in parent && parent.id === node)) passedOn.add(binding)
-      if (binding && binding.values.some(value => /^(?:Array|Object|New)Expression$/.test(unwrapExpression(value.node).type)) && !readsOnly(node, parent)) {
+      if (binding && isCollection(binding) && !readsOnly(node, parent)) {
         changed.add(binding)
         if (!(parent.type === 'MemberExpression' && parent.object === node)) handedOver.add(binding)
       }

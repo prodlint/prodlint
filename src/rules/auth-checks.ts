@@ -5,6 +5,7 @@ import { AUTH_PATTERNS, asksOf, isAuthHelper, surer } from '../utils/auth-calls.
 import type { Answer, Asks } from '../utils/auth-calls.js'
 import type { Modules } from '../utils/modules.js'
 import { calledName, readValues } from '../utils/values.js'
+import { TooMuchWork } from '../utils/work.js'
 import { DEVELOPMENT_ONLY, mayServe, serverRoutesOf } from '../utils/server-routes.js'
 import type { ServerRoute } from '../utils/server-routes.js'
 import { blankOut, isApiRoute, isCommentLine, isLineSuppressed, isScriptFile, isTestFile, nameWords } from '../utils/patterns.js'
@@ -24,12 +25,13 @@ const HAS_TOKEN = /[tT]oken|\b(?:code|otp|exchangeCodeForSession|verifyOtp)\b/
 // or shows an account's billing
 const STRIPE_ACCOUNT = /^(?:refunds?|cancel|portal|payouts?|transfers?|subscriptions?|customers?|invoices?)$/i
 
-function isExempt(path: string, code: string): boolean {
+/** @param hasToken whether the code reads one, asked only where the path says it's about a password */
+function isExempt(path: string, hasToken: () => boolean): boolean {
   const words = nameWords(path)
   const said = words.join(' ').toLowerCase()
   // authRoutes.ts, auth.controller.ts
   if (LOGIN_PART.test(path.replace(/[-_.]?(?:routes?|router|controller|api)$/i, ''))) return true
-  if (words.some(word => EXEMPT_WORD.test(word)) || EXEMPT_WORDS.test(said) || (BY_TOKEN.test(said) && HAS_TOKEN.test(code))) return true
+  if (words.some(word => EXEMPT_WORD.test(word)) || EXEMPT_WORDS.test(said) || (BY_TOKEN.test(said) && hasToken())) return true
   // A checkout's session is Stripe's
   if (path.split('/').some((part, i, parts) => LOGIN_PART.test(part) && !/checkout/i.test(parts[i - 1] ?? ''))) return true
   return words.some(word => /^stripe$/i.test(word)) && !words.some(word => STRIPE_ACCOUNT.test(word))
@@ -429,11 +431,14 @@ function checkServer(file: FileContext, project: ProjectContext): Finding[] {
   const modules = project.servers?.modules
   const codeOf = ({ handler, elsewhere }: ServerRoute) => (elsewhere ?? file).content.slice(handler?.start ?? 0, Math.min(handler?.end ?? 0, (handler?.start ?? 0) + 2000))
   let localOnly: boolean | undefined
+  let hasToken: boolean | undefined
+  const fileHasToken = () => (hasToken ??= HAS_TOKEN.test(file.content))
+  if (isExempt(file.relativePath.split('/').pop()!.replace(/\.\w+$/, ''), fileHasToken)) return []
   const open: { route: ServerRoute; severity: Severity }[] = []
   for (const route of routes) {
     if (!(MUTATION_METHODS.has(route.method) || route.method === 'ALL') || route.guard === 'checks') continue
     // The file's name is part of what a router is mounted under: routes/auth.ts
-    if (isExempt(route.path, file.content + codeOf(route)) || isExempt(file.relativePath.split('/').pop()!.replace(/\.\w+$/, ''), file.content)) continue
+    if (isExempt(route.path, () => fileHasToken() || HAS_TOKEN.test(codeOf(route)))) continue
     // One that's meant to be public, which a comment above it says. The others in the file still count
     if (isLineSuppressed(file.lines, route.line - 1, 'auth-checks')) continue
     const answer = route.handler ? asksOf(route.elsewhere ?? file, modules)(route.handler) : 'no'
@@ -473,10 +478,12 @@ export const authChecksRule: Rule = {
   fileExtensions: ['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs'],
 
   check(file: FileContext, project: ProjectContext): Finding[] {
+    // The other files' routes were judged without what this one puts in front of them
+    if (project.servers?.failed(file)) throw new TooMuchWork(`What ${file.relativePath} mounts can't be read`)
     if (!isApiRoute(file.relativePath)) return checkServer(file, project)
 
     // Check if route is exempt
-    if (isExempt(urlOf(file.relativePath), file.content)) return []
+    if (isExempt(urlOf(file.relativePath), () => HAS_TOKEN.test(file.content))) return []
 
     // Handlers wrapped in an auth helper, or that ask who's calling, are covered; the rest are exposed
     let handlers: Handler[] | undefined

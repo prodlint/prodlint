@@ -7,7 +7,7 @@ import type { Asks } from './auth-calls.js'
 import type { Exported, Modules } from './modules.js'
 import { isTestFile } from './patterns.js'
 import { packageFolderOf } from './package-scope.js'
-import { withLimit, work } from './work.js'
+import { limitEach, withLimit, work } from './work.js'
 import type { FileContext, ProjectContext } from '../types.js'
 
 // The routes a file adds to an Express, Hono, Fastify, Koa or similar app, wherever the file is:
@@ -82,6 +82,11 @@ export interface Servers {
    * front of every route of its app, or has no app, and is a library whose user mounts it
    */
   mayGuard(relativePath: string): boolean
+  /**
+   * Whether a file took too much to read for what it puts in front of the others' routes. They're
+   * judged as if it put nothing there, so auth-checks has to say so
+   */
+  failed(file: FileContext): boolean
 }
 
 export function readServers(sources: FileContext[], modules: Modules, project: Pick<ProjectContext, 'packageScopes'>): Servers {
@@ -89,15 +94,18 @@ export function readServers(sources: FileContext[], modules: Modules, project: P
   const guarded = new Set<string>()
   const apps = new Set<string>()
   const unread = new Set<string>()
+  const failed = new Set<FileContext>()
+  // const app = express(); registerRoutes(app); app.listen(5000) adds no route of its own
+  const mayMount = (file: FileContext) => !!file.ast && (mayServe(file.content) || NAMES_SERVER.test(file.content)) && !isTestFile(file.relativePath)
 
   const readAll = () => {
     mounts = new Map()
+    const limit = limitEach(MAX_STEPS, sources)
     for (const file of sources) {
-      // const app = express(); registerRoutes(app); app.listen(5000) adds no route of its own
-      if (!file.ast || !(mayServe(file.content) || NAMES_SERVER.test(file.content)) || isTestFile(file.relativePath)) continue
+      if (!mayMount(file)) continue
       try {
         // Not out of what the rule that asked first may do on its own file
-        const read = withLimit(MAX_STEPS, () => readServerRoutes(file, asksOf(file, modules), true, modules))
+        const read = withLimit(limit(), () => readServerRoutes(file, asksOf(file, modules), true, modules))
         if (read.guardsAll) guarded.add(packageFolderOf(project, file.relativePath))
         if (read.makesApp) apps.add(packageFolderOf(project, file.relativePath))
         if (read.mountsUnseen) guarded.add(packageFolderOf(project, file.relativePath))
@@ -108,8 +116,8 @@ export function readServers(sources: FileContext[], modules: Modules, project: P
           else mounts.set(mounted.relativePath, [{ from: file.relativePath, guard }])
         }
       } catch {
-        // What it puts in front of the others isn't known, so nothing counts as if it did. The rules
-        // report the file itself
+        // What it puts in front of the others isn't known, so nothing counts as if it did
+        failed.add(file)
         unread.add(packageFolderOf(project, file.relativePath))
       }
     }
@@ -138,6 +146,10 @@ export function readServers(sources: FileContext[], modules: Modules, project: P
       if (!mounts) readAll()
       const folder = packageFolderOf(project, path)
       return !unread.has(folder) && (guarded.has(folder) || !apps.has(folder))
+    },
+    failed(file) {
+      if (!mounts && mayMount(file)) readAll()
+      return failed.has(file)
     },
   }
 }
@@ -223,23 +235,33 @@ function readServerRoutes(file: FileContext, asks: Asks, served: boolean, module
   }
 
   /** The function an argument is, or wraps: asyncHandler(async (req, res) => …), in this file or another */
-  const functionOf = (node: Node, seen = new Set<Binding>()): { code: Node; elsewhere?: FileContext } | null => {
+  const functionOf = (node: Node): { code: Node; elsewhere?: FileContext } | null => {
     node = unwrapExpression(node)
     if (isFunction(node)) return { code: node }
+    // Once: the same wrapped handler can be a thousand routes'. None while it's read, which ends a name that leads back to itself
+    const before = functionsKnown.get(node)
+    if (before !== undefined) return before
+    work()
+    functionsKnown.set(node, null)
+    const found = readFunction(node)
+    functionsKnown.set(node, found)
+    return found
+  }
+  const functionsKnown = new Map<Node, { code: Node; elsewhere?: FileContext } | null>()
+  const readFunction = (node: Node): { code: Node; elsewhere?: FileContext } | null => {
     if (node.type === 'Identifier' || node.type === 'MemberExpression') {
       const found = lookUp(node)
       if (found) return isFunction(found.node) || found.node.type === 'ObjectMethod' ? { code: found.node, elsewhere: found.file } : found.node.type === 'CallExpression' ? wrapped(found) : null
       // users.create and new UserController().create of an object in the file
-      if (node.type === 'MemberExpression') return node.property.type === 'Identifier' && node.property.name === 'bind' ? functionOf(node.object, seen) : null
+      if (node.type === 'MemberExpression') return node.property.type === 'Identifier' && node.property.name === 'bind' ? functionOf(node.object) : null
       const binding = values.bindingOf(node)
-      if (!binding || seen.has(binding)) return null
-      seen.add(binding)
+      if (!binding) return null
       const own = values.functionOf(node)
-      return own ? { code: own } : binding.values[0] ? functionOf(binding.values[0].node, seen) : null
+      return own ? { code: own } : binding.values[0] ? functionOf(binding.values[0].node) : null
     }
     if (node.type !== 'CallExpression') return null
     for (const argument of [...node.arguments].reverse()) {
-      const found = functionOf(argument, seen)
+      const found = functionOf(argument)
       if (found) return found
     }
     return null
@@ -256,6 +278,12 @@ function readServerRoutes(file: FileContext, asks: Asks, served: boolean, module
 
   /** What a function of this file or another does in front of a route, by its code. A 401 of its own is a check */
   const guardByCode = (code: Node, elsewhere?: FileContext): Guard => {
+    let guard = codesKnown.get(code)
+    if (!guard) codesKnown.set(code, guard = readGuardCode(code, elsewhere))
+    return guard
+  }
+  const codesKnown = new Map<Node, Guard>()
+  const readGuardCode = (code: Node, elsewhere?: FileContext): Guard => {
     // module.exports = (app) => { app.get(…) } adds routes, and may add checks to them
     const [first] = (code as unknown as { params?: Node[] }).params ?? []
     if (first?.type === 'Identifier' && APP_NAME.test(first.name)) return 'nothing'
@@ -493,6 +521,7 @@ function readServerRoutes(file: FileContext, asks: Asks, served: boolean, module
     if (!checks) return 'nothing'
     let guard: Guard = 'nothing'
     const look = (prefix: string) => {
+      work()
       const first = checks.get(prefix)
       if (first) guard = strongest(guard, first.checks < at ? 'checks' : first.attaches < at ? 'attaches' : 'nothing')
     }

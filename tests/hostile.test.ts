@@ -5,9 +5,11 @@ import { dirname, join } from 'node:path'
 import { rules } from '../src/rules/index.js'
 import { scan } from '../src/scanner.js'
 import { readPackages } from '../src/utils/package-scope.js'
+import { readModules } from '../src/utils/modules.js'
 import { projectOnly } from '../src/utils/project-files.js'
+import { readServers } from '../src/utils/server-routes.js'
 import { readTsconfigs } from '../src/utils/tsconfig.js'
-import { TooMuchWork, stepsUsed, withLimit, work } from '../src/utils/work.js'
+import { TooMuchWork, limitEach, stepsUsed, withLimit, work } from '../src/utils/work.js'
 import { makeFile, makeProject, scanFiles } from './helpers.js'
 
 // A scanned repo can be anyone's: it can't end the scan, hang it, or have it look outside itself
@@ -70,10 +72,59 @@ describe('a file that is written to stop a check', () => {
     // Stopped half way, a file is read again and not taken for what was known by then
     const file = makeFile("export async function DELETE(req) { const s = await mine(req); await db.x.delete(1) }\nasync function mine(req) { return getServerSession(req) }", { relativePath: 'app/api/x/route.ts' })
     const rule = rules.find(r => r.id === 'auth-checks')!
-    for (let limit = 1; limit < 60; limit += 3) {
-      try { withLimit(limit, () => rule.check(file, makeProject())) } catch { /* As it should */ }
+    const from = stepsUsed()
+    rule.check(makeFile(file.content, { relativePath: file.relativePath }), makeProject())
+    const needed = Math.ceil(stepsUsed() - from)
+    let stopped = 0
+    for (let limit = 0; limit < needed; limit++) {
+      // Each step of it, on a file no one has read: whatever was half known then has to be asked again
+      const fresh = makeFile(file.content, { relativePath: file.relativePath })
+      try { withLimit(limit, () => rule.check(fresh, makeProject())) } catch { stopped++ }
+      expect(rule.check(fresh, makeProject())).toEqual([])
     }
-    expect(rule.check(file, makeProject())).toEqual([])
+    expect(stopped).toBe(needed)
+  })
+
+  it('stops also where the rule goes on without what it could not read', () => {
+    expect(() => withLimit(5, () => { try { work(6) } catch { /* The lines, then */ } return [] })).toThrow(TooMuchWork)
+    expect(withLimit(5, () => { work(5); return 'done' })).toBe('done')
+  })
+
+  it('fails the scan where a rule runs out, and hides nothing', async () => {
+    // Functions in functions, and in the last a list of thousands, which the rule reads for each of them
+    const { findings } = await scanFiles({ 'a.js': `els[0].innerHTML = location.hash\n${repeat(110, i => `const f${i} = () => {`)}const x = [${'1,'.repeat(110_000)}]${'}'.repeat(110)}` })
+    expect(findings.filter(f => f.ruleId === 'unsafe-html').map(f => [f.severity, /couldn't read/.test(f.message)])).toEqual([['critical', true]])
+  , 60_000)
+
+  it('says so where a file is too much to read for what it mounts', () => {
+    // Between what readServers() takes for a file and what a rule does, nothing else would say it
+    const server = makeFile(`${EX}app.use('/users', require('./users'))`, { relativePath: 'server.js' })
+    const rule = rules.find(r => r.id === 'auth-checks')!
+    const servers = (failed: boolean) => makeProject({ servers: { modules: readModules([server]), guardOver: () => undefined, mayGuard: () => false, failed: () => failed } })
+    expect(() => rule.check(server, servers(true))).toThrow(TooMuchWork)
+    expect(rule.check(server, servers(false))).toEqual([])
+  })
+
+  it('knows which file that is, and no other', () => {
+    const users = makeFile(`const router = require('express').Router()\n${OPEN.replace('app.', 'router.')}\nmodule.exports = router`, { relativePath: 'users.js' })
+    // A check of a check of a check, in a list as long as the lengths multiplied
+    const server = makeFile(`${EX}${repeat(700, i => `app.use(function m${i}(req, res, next) { ${repeat(300, j => `if (a${j}(b)) c(d);`)} next() })\n`)}app.use('/users', require('./users'))`, { relativePath: 'server.js' })
+    const manifest = makeFile(EXPRESS, { relativePath: 'package.json', ast: undefined })
+    const sources = [manifest, users, server]
+    const servers = readServers(sources, readModules(sources), { packageScopes: undefined } as never)
+    expect(sources.map(file => servers.failed(file))).toEqual([false, false, true])
+    expect(servers.mayGuard('users.js')).toBe(false)
+  , 60_000)
+
+  it('gives each of many slow files less, once they took too much together', () => {
+    const files = [{ content: 'x'.repeat(100) }]
+    const limit = limitEach(1000, files)
+    expect(limit()).toBe(1000)
+    withLimit(Infinity, () => work(100_051_000 - 1))
+    expect(limit()).toBe(1000)
+    work()
+    expect(limit()).toBe(100)
+    expect(limitEach(1000, files)()).toBe(1000)
   })
 
   it('counts a check only as deep as it is followed', async () => {
@@ -83,8 +134,9 @@ describe('a file that is written to stop a check', () => {
   })
 
   it('takes a value for one when there are too many to read', async () => {
-    const pieces = repeat(3000, i => `if (a${i}) w += ' AND a = 1'\n`)
-    const { findings } = await scanFiles({ 'a.js': `let w = ''\n${pieces}w += \` AND b = '\${b}'\`\ndb.query(\`SELECT * FROM t WHERE c = \${w}\`)` })
+    const pieces = repeat(3000, i => `if (a${i}) w += c${i}\n`)
+    // A table's names, each a warning at most, and past them a value
+    const { findings } = await scanFiles({ 'a.js': `${repeat(3000, i => `const c${i} = ' AND a = 1'\n`)}let w = ''\n${pieces}w += \` AND b = '\${b}'\`\ndb.query(\`SELECT * FROM t WHERE c = \${w}\`)` })
     expect(findings.filter(f => f.ruleId === 'sql-injection').map(f => f.severity)).toEqual(['critical'])
   })
 })
@@ -136,6 +188,14 @@ describe('time and memory grow with the file', () => {
     ['spaces before a statement', { 'a.js': `const q = \`${' '.repeat(200_000)}x\${a}\`\ndb.query(\`SELECT \${a}\`)` }],
     ['spaces in a list of values', { 'a.js': `const P = 'VALUES (${' '.repeat(288)})x'\nconst q = \`SELECT ${'${P}${a}'.repeat(4000)}\`` }],
     ['a query set to itself and more', { 'a.js': `let w = 'SELECT * FROM t WHERE a = 1'\n${"w = w + ' AND b = ' + x\n".repeat(3000)}db.query(\`SELECT \${w}\`)` }],
+    ['a name that is set thousands of times', { 'app.js': `${EX}let x\n${'x=1;'.repeat(20_000)}` }],
+    ['a page that is written line by line', { 'server.js': `${EX}let out = ''\n${"out += `<li>${a}</li>`\n".repeat(15_000)}` }],
+    ['a handler in a wrapper of thousands of things', { 'app.js': `${EX}const h = wrap(${'a,'.repeat(20_000)}a)\n${"app.post('/x',h)\n".repeat(20_000)}` }],
+    ['a long header over thousands of routes', { 'app.js': `${'//\n'.repeat(60_000)}${EX}const h = (q, s) => { db.save() }\n${"app.post('/x',h)\n".repeat(15_000)}` }],
+    ['a password reset of thousands of routes', { 'app.js': `${EX}const h = (q, s) => { db.save() }\n${"app.post('/reset-password',h)\n".repeat(20_000)}` }],
+    ['a long constant in thousands of queries', { 'a.js': `const P = 'SELECT ${'x'.repeat(200_000)}'\n${'db.query(`${P} ${a}`)\n'.repeat(15_000)}` }],
+    ['thousands of routes of a router that is mounted everywhere', { 'app.js': EX + repeat(12, i => `const r${i} = express.Router()\n`) + repeat(11, i => repeat(12, j => `r${i + 1}.use('/${j}/a/b/c', attach, r${i})\n`)) + repeat(5000, i => `r0.post('/x${i}', (req, res) => { db.save() })\n`) }],
+    ['names that are each two of the one before, in a check', { 'app.js': `${EX}app.post('/x', (req, res) => { const v0 = a + b; ${repeat(60, i => `const v${i + 1} = f(v${i}, v${i}) || v${i};`)} if (!v60) return res.status(401).end(); db.save() })` }],
     ['a workspace that is all stars', { 'package.json': JSON.stringify({ workspaces: ['*a*a*a*a*a*a*b'] }), ['a'.repeat(200) + '/package.json']: '{}' }],
     ['a workspace that expands to billions', { 'package.json': JSON.stringify({ workspaces: ['{a,b}'.repeat(40)] }) }],
     ['routers that mount each other', { 'app.js': `${EX}app.use('/a', require('./r0'))`, ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`r${i}.js`, `const router = require('express').Router()\n${repeat(12, j => `router.use('/${j}', require('./r${j}'))\n`)}router.post('/x', (req, res) => { db.save() })\nmodule.exports = router`])) }],
@@ -187,6 +247,14 @@ describe('what is outside the project', () => {
       expect([...(await readPackages(root)).declaredDependencies]).toEqual([])
       const { readdir } = projectOnly(root)
       expect(await new Promise(done => (readdir as any)(join(root, 'link'), (error: Error | null) => done(error?.message)))).toMatch(/outside the project/)
+    })
+  })
+
+  it('is told by where the project really is, when it is reached by a link', async () => {
+    await withProject({ 'a/repo/package.json': '{ "workspaces": ["packages/*", "out/*"] }', 'a/repo/packages/db/package.json': '{ "name": "db" }', 'other/pkg/package.json': '{ "name": "outside" }' }, async (root, dir) => {
+      symlinkSync(join(dir, 'other'), join(root, 'out'))
+      symlinkSync(root, join(dir, 'link'))
+      expect([...(await readPackages(join(dir, 'link'))).declaredDependencies]).toEqual(['db'])
     })
   })
 

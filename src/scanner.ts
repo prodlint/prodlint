@@ -1,7 +1,7 @@
 import { walkFiles, readFileContext, buildProjectContext } from './utils/file-walker.js'
 import { isLineSuppressed } from './utils/patterns.js'
 import { getVersion } from './utils/version.js'
-import { stepsUsed, withLimit } from './utils/work.js'
+import { limitEach, withLimit } from './utils/work.js'
 import { calculateScores, summarizeFindings } from './scorer.js'
 import { rules } from './rules/index.js'
 import type { Finding, FileContext, Rule, ScanOptions, ScanResult } from './types.js'
@@ -9,10 +9,9 @@ import { resolve } from 'node:path'
 
 // For one rule on one file, some seconds. Of 28,000 files of public packages none took over 4 million
 const MAX_STEPS = 10_000_000
-// And for a whole scan, before each gets a tenth of that: a repo can have thousands of such files.
-// Those packages took 10,000 a file
-const MAX_STEPS_OF_ALL = 100_000_000
-const MAX_STEPS_A_FILE = 50_000
+
+/** How the message starts of a finding that says a check couldn't run */
+export const COULD_NOT_READ = "This check couldn't read the"
 
 /**
  * What's reported when a rule fails on a file, or takes too long. The other rules and files still
@@ -25,7 +24,7 @@ function couldNotRead(rule: Rule, file: string, what = 'file'): Finding {
     file,
     line: 1,
     column: 1,
-    message: `This check couldn't read the ${what}, so nothing it would report here is shown`,
+    message: `${COULD_NOT_READ} ${what}, so nothing it would report here is shown`,
     severity: rule.category === 'security' ? 'critical' : 'warning',
     category: rule.category,
     fix: 'Generated code, or one very long expression, belongs outside the scan: --ignore. If the file is an ordinary one, please report it as a bug in prodlint',
@@ -49,8 +48,7 @@ export async function scan(options: ScanOptions): Promise<ScanResult> {
   }
   const project = await buildProjectContext(root, filePaths, allFiles)
 
-  const before = stepsUsed()
-  const limit = () => (stepsUsed() - before < MAX_STEPS_OF_ALL + MAX_STEPS_A_FILE * allFiles.length ? MAX_STEPS : MAX_STEPS / 10)
+  const limit = limitEach(MAX_STEPS, allFiles)
 
   // Phase 1: Per-file rules
   for (const file of allFiles) {

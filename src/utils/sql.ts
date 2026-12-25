@@ -55,15 +55,16 @@ interface At {
 }
 
 // What a long string leaves behind, which is the same wherever it's put but for the quote it starts in
-const longTexts = new Map<string, At>()
+// By the string itself, whose hash is kept: one made of the quote and the string is hashed at every use
+const longTexts = { "'": new Map<string, At>(), '"': new Map<string, At>(), none: new Map<string, At>() }
 
 function append(at: At, sql: string): At {
   if (sql.length < 1000) return appended(at, sql)
-  const key = `${at.quote}${sql}`
-  let after = longTexts.get(key)
+  const texts = longTexts[at.quote ?? 'none']
+  let after = texts.get(sql)
   if (!after) {
-    if (longTexts.size > 100) longTexts.clear()
-    longTexts.set(key, after = appended({ ...at, before: '\0' }, sql))
+    if (texts.size > 100) texts.clear()
+    texts.set(sql, after = appended({ ...at, before: '\0' }, sql))
     work(sql.length / 20)
   }
   return after.before === '\0' ? { ...after, before: at.before } : after

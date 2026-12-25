@@ -65,7 +65,9 @@ const INSISTS = new RegExp(`^(?:require|assert|ensure|must|enforce)\\w*${WHOM}$|
 // sent. validateRequest() can be either
 const LOOKS_AT = new RegExp(`^(?:check|verify|validate|guard|protect)\\w*(?:${WHOM}|Request)$`)
 const LOOKS_UP_CALLER = /^(?:current(?:User|Session)|(?:get|fetch|load|read|use|decrypt|find)(?:Current|LoggedIn|Authenticated|Authed|Signed|SignedIn|Session|Server|App|Request|Active)?(?:User|Viewer|Me|Member|Session)(?:Id|Session)?(?:From(?:Request|Req|Server|Session|Cookies?|Headers?|Token))?(?:OrThrow|OrRedirect|OrFail|OrNull)?)$/
-const REQUEST_NAME = /^(?:_?req|_?request|headers?|cookies?|cookieStore|ctx|context|c|event)$/
+// By its name, also in capitals and with what its type says: authReq
+const REQUEST = '_?(?:auth(?:ed|enticated)?|typed)?_?[rR]eq(?:uest)?'
+const REQUEST_NAME = new RegExp(`^(?:${REQUEST}|headers?|cookies?|cookieStore|ctx|context|c|event)$`)
 // What someone sent, and not who they are: req.params.id, await request.json()
 const PAYLOAD = /^(?:params|query|body|searchParams|nextUrl|url|json|form|formData|parseBody|text|param|valid|files?)$/
 const PAYLOAD_NAME = /^(?:body|data|input|payload|params|query|form|formData|values|dto)$/
@@ -81,7 +83,7 @@ const COMPARES = /verif|compar|equal|valid|decode|check|match/i
 const CALLER = /^(?:user|auth|session|userId|currentUser|account|jwtPayload|signedCookies|principal|decoded|uid)$/
 // req.s2sAuth, req.authUser, c.get('adminSession')
 const isCallerName = (name: string): boolean => CALLER.test(name) || /(?:User|Auth|Session|Claims)$/.test(name)
-const CARRIES_CALLER = /^(?:(?:req|request|ctx|c|context|event|res)(?:\.(?:state|locals|var|raw))?|locals|Astro\.locals)$/
+const CARRIES_CALLER = new RegExp(`^(?:(?:${REQUEST}|ctx|c|context|event|res)(?:\\.(?:state|locals|var|raw))?|locals|Astro\\.locals)$`)
 const UNAUTHORIZED = /^(?:un-?authori[sz]ed|unauthenticated|not (?:logged|signed) in|(?:log|sign) in (?:first|required)|(?:login|authentication) required)\b/i
 const FORBIDDEN = /^forbidden\b|\baccess denied\b|\bnot (?:allowed|authori[sz]ed|permitted) to\b|\bpermission/i
 // A header that says who's calling. x-user-id says whatever someone writes in it
@@ -177,21 +179,28 @@ const isInBody = (node: Node): boolean => /\.body\.\w+$/.test(pathOf(node))
 const isSecretEnv = (node: Node): boolean => subtreeContains(node, n => n.type === 'MemberExpression' && n.property.type === 'Identifier' &&
   SECRET_ENV.test(n.property.name) && /^[A-Z][A-Z\d_]*$/.test(n.property.name))
 
+/**
+ * Whether it's the request, or what holds who's calling in it: req, res.locals, c.var. Also by
+ * another name, const authReq = req as AuthedRequest, and not const event = await req.json()
+ */
+function carriesCaller(node: Node, values: Values, depth = 0): boolean {
+  node = unwrapExpression(node)
+  let root = node
+  while (root.type === 'MemberExpression') root = unwrapExpression(root.object)
+  const set = values.bindingOf(root)?.values ?? []
+  if (set.length === 0) return CARRIES_CALLER.test(pathOf(node))
+  return set.length === 1 && depth < 5 && /^\w+(?:\.(?:state|locals|var|raw))?$/.test(pathOf(node)) && carriesCaller(set[0].node, values, depth + 1)
+}
+
 /** Reads who's calling off the request, which a check in front of the handler put there */
 function usesCaller(node: Node, parent: Node | null, values: Values): boolean {
-  // const event = await req.json(): what was sent, whatever it's called
-  const isSet = (from: Node) => {
-    let root = unwrapExpression(from)
-    while (root.type === 'MemberExpression') root = unwrapExpression(root.object)
-    return (values.bindingOf(root)?.values.length ?? 0) > 0
-  }
   if (node.type === 'MemberExpression' && node.property.type === 'Identifier' && !node.computed && isCallerName(node.property.name)) {
     // Not where it's set
-    return CARRIES_CALLER.test(pathOf(node.object)) && !isSet(node.object) && !(parent?.type === 'AssignmentExpression' && parent.left === node)
+    return !(parent?.type === 'AssignmentExpression' && parent.left === node) && carriesCaller(node.object, values)
   }
   // const { user } = req
-  if (node.type === 'VariableDeclarator' && node.id.type === 'ObjectPattern' && node.init && CARRIES_CALLER.test(pathOf(node.init)) && !isSet(node.init)) {
-    return node.id.properties.some(p => p.type === 'ObjectProperty' && p.key.type === 'Identifier' && isCallerName(p.key.name))
+  if (node.type === 'VariableDeclarator' && node.id.type === 'ObjectPattern' && node.init) {
+    return node.id.properties.some(p => p.type === 'ObjectProperty' && p.key.type === 'Identifier' && isCallerName(p.key.name)) && carriesCaller(node.init, values)
   }
   // Hono's c.get('user')
   if (node.type !== 'CallExpression' || calledName(node) !== 'get') return false
@@ -346,8 +355,28 @@ const says401 = (node: Node, parent: Node | null): boolean => parent?.type !== '
  */
 function identifies(node: Node, values: Values, handed = false, depth = 0): boolean {
   node = unwrapExpression(node)
-  if (depth > 12) return false
+  if (depth > 40) return false
+  let known = identified.get(values)
+  if (!known) identified.set(values, known = { itself: new Map(), handed: new Map() })
+  const answers = handed ? known.handed : known.itself
+  const before = answers.get(node)
+  if (before !== undefined) return before
   work()
+  answers.set(node, false) // Until it's read: a name that leads back to itself says nothing
+  try {
+    const answer = readIdentifies(node, values, handed, depth)
+    answers.set(node, answer)
+    return answer
+  } catch (error) {
+    answers.delete(node)
+    throw error
+  }
+}
+
+// Each value once: names made of two names double the work at every step
+const identified = new WeakMap<Values, Record<'itself' | 'handed', Map<Node, boolean>>>()
+
+function readIdentifies(node: Node, values: Values, handed: boolean, depth: number): boolean {
   const inside = (nodes: (Node | null | undefined)[], asHanded = false) => nodes.some(n => !!n && identifies(n, values, asHanded, depth + 1))
   switch (node.type) {
     case 'Identifier': {
@@ -358,7 +387,7 @@ function identifies(node: Node, values: Values, handed = false, depth = 0): bool
     case 'MemberExpression': {
       const path = pathOf(node)
       if (/\b(?:cookies|signedCookies)\b/.test(path)) return true
-      if (node.property.type === 'Identifier' && !node.computed && isCallerName(node.property.name) && CARRIES_CALLER.test(pathOf(node.object))) return true
+      if (node.property.type === 'Identifier' && !node.computed && isCallerName(node.property.name) && carriesCaller(node.object, values)) return true
       const header = unwrapExpression(node.object)
       if (header.type === 'MemberExpression' && header.property.type === 'Identifier' && header.property.name === 'headers') {
         const key = node.property.type === 'StringLiteral' ? node.property.value : node.property.type === 'Identifier' ? node.property.name : ''
