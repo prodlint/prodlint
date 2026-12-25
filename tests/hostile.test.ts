@@ -94,7 +94,7 @@ describe('a file that is written to stop a check', () => {
     // Functions in functions, and in the last a list of thousands, which the rule reads for each of them
     const { findings } = await scanFiles({ 'a.js': `els[0].innerHTML = location.hash\n${repeat(110, i => `const f${i} = () => {`)}const x = [${'1,'.repeat(110_000)}]${'}'.repeat(110)}` })
     expect(findings.filter(f => f.ruleId === 'unsafe-html').map(f => [f.severity, /couldn't read/.test(f.message)])).toEqual([['critical', true]])
-  , 60_000)
+  }, 60_000)
 
   it('says so where a file is too much to read for what it mounts', () => {
     // Between what readServers() takes for a file and what a rule does, nothing else would say it
@@ -114,7 +114,7 @@ describe('a file that is written to stop a check', () => {
     const servers = readServers(sources, readModules(sources), { packageScopes: undefined } as never)
     expect(sources.map(file => servers.failed(file))).toEqual([false, false, true])
     expect(servers.mayGuard('users.js')).toBe(false)
-  , 60_000)
+  }, 60_000)
 
   it('gives each of many slow files less, once they took too much together', () => {
     const files = [{ content: 'x'.repeat(100) }]

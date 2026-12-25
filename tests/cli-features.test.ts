@@ -170,7 +170,7 @@ export default secret
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
-  , 60_000)
+  }, 60_000)
 
   it('shows new findings not in baseline', () => {
     const dir = join(tmpdir(), `prodlint-test-baseline-new-${Date.now()}`)
