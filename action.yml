@@ -51,7 +51,15 @@ runs:
         INPUT_PATH: ${{ inputs.path }}
         INPUT_IGNORE: ${{ inputs.ignore }}
       run: |
-        CMD_ARGS=("$INPUT_PATH" "--json")
+        # npx obeys the .npmrc, package.json and node_modules of the folder it runs in. In the
+        # scanned repo, those let a pull request run its own code here and hand back a clean
+        # result, so npx runs in an empty folder and is given the full path to scan.
+        TARGET=$(cd -- "$INPUT_PATH" > /dev/null && pwd) || TARGET="$INPUT_PATH"
+        RUN_DIR=$(mktemp -d "$RUNNER_TEMP/prodlint-XXXXXX")
+        echo '{"private":true}' > "$RUN_DIR/package.json"
+        cd "$RUN_DIR"
+
+        CMD_ARGS=("$TARGET" "--json")
         if [ -n "$INPUT_IGNORE" ]; then
           IFS=',' read -ra PATTERNS <<< "$INPUT_IGNORE"
           for p in "${PATTERNS[@]}"; do

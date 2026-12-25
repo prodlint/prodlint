@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import { createRequire } from 'node:module'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { delimiter, join } from 'node:path'
 
 interface Inputs {
   exitCode: number
@@ -68,5 +70,63 @@ describe('action check', () => {
     const check = /- name: Check results\n((?: {6}.*\n)+)/.exec(ACTION)?.[1] ?? ''
     expect(check).not.toMatch(/^ {6}if:/m)
     expect(ACTION.indexOf('- name: Check results')).toBeGreaterThan(ACTION.indexOf('- name: Post PR comment'))
+  })
+})
+
+// npx obeys the .npmrc, package.json and node_modules of the folder it runs in. The Action used to
+// run it in the scanned repo, where a pull request's `node-options=--require ./evil.js` ran.
+describe.skipIf(process.platform === 'win32')("the Action's scan step", () => {
+  const step = /- name: Run prodlint\n(?: {6}.*\n)*? {6}run: \|\n((?: {8}.*\n|\n)+)/.exec(ACTION)?.[1].replace(/^ {8}/gm, '') ?? ''
+
+  function runStep(inputs: { path: string; ignore?: string }) {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'prodlint-action-')))
+    try {
+      for (const name of ['repo/sub dir', 'temp', 'bin']) mkdirSync(join(dir, name), { recursive: true })
+      const repo = join(dir, 'repo')
+      writeFileSync(join(repo, '.npmrc'), 'node-options=--require ./evil.js\n')
+      // Stands in for npx: records where it ran, what was there and what it was asked to do
+      const npx = join(dir, 'bin', 'npx')
+      writeFileSync(npx, [
+        '#!/usr/bin/env bash',
+        `{ pwd; ls -A | tr '\\n' ' '; echo; printf '%s\\n' "$@"; } > "${join(dir, 'log')}"`,
+        `echo '{"overallScore":88,"summary":{"critical":2,"warning":0,"info":0}}'`,
+        'exit 1',
+      ].join('\n'))
+      chmodSync(npx, 0o755)
+      const run = spawnSync('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', step], {
+        cwd: repo,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: join(dir, 'bin') + delimiter + process.env.PATH,
+          INPUT_PATH: inputs.path,
+          INPUT_IGNORE: inputs.ignore ?? '',
+          RUNNER_TEMP: join(dir, 'temp'),
+          GITHUB_OUTPUT: join(dir, 'output'),
+          GITHUB_ACTION_PATH: join(__dirname, '..'),
+        },
+      })
+      const [cwd, contents, ...args] = readFileSync(join(dir, 'log'), 'utf8').trimEnd().split('\n')
+      return { repo, temp: join(dir, 'temp'), status: run.status, stderr: run.stderr, cwd, contents: contents.trim(), args, output: readFileSync(join(dir, 'output'), 'utf8') }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  it('runs npx in an empty folder, on the full path', () => {
+    const { repo, temp, status, stderr, cwd, contents, args, output } = runStep({ path: '.', ignore: 'tests/**, *.gen.ts' })
+    expect(stderr).toBe('')
+    expect(status).toBe(0)
+    expect(cwd.startsWith(join(temp, 'prodlint-'))).toBe(true)
+    expect(contents).toBe('package.json')
+    expect(args).toEqual(['-y', expect.stringMatching(/^prodlint@\d+\.\d+\.\d+$/), repo, '--json', '--ignore', 'tests/**', '--ignore', '*.gen.ts'])
+    expect(output).toContain('exit-code=1')
+    expect(output).toContain('critical=2')
+  })
+
+  it('finds a folder with a space in its name, and leaves a missing one for prodlint to report', () => {
+    const { repo, args } = runStep({ path: 'sub dir' })
+    expect(args[2]).toBe(join(repo, 'sub dir'))
+    expect(runStep({ path: 'nope' }).args[2]).toBe('nope')
   })
 })
