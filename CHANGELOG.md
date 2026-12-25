@@ -51,9 +51,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
     leaves what's logged.
 - **Critical findings on code that's fine.** A critical fails CI, and most of them were wrong:
   rules matched the text of a line where what matters is what the code does. On 36,104 files from
-  356 npm packages, criticals went from 5,102 to 2,792 with everything in this release, and
+  356 npm packages, criticals went from 5,102 to 2,793 with everything in this release, and
   packages with at least one from 172 to 117. In a sample read by hand, out of 439 packages picked
-  without looking at what they'd show, the wrong ones went from 194 to 76 and the real ones from 28
+  without looking at what they'd show, the wrong ones went from 194 to 77 and the real ones from 28
   to 44, missing imports left out.
   **Scan results will change:** far fewer criticals, some of them warnings now, and higher scores.
   - **`hallucinated-imports`** reported names that can't be packages: `#db`, `bun:sqlite`,
@@ -90,6 +90,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
     **`client-side-auth-only`** leaves `password === ''`. **`missing-webhook-verification`** leaves
     a library's handler and a user's own webhook settings, and **`next-server-action-validation`**
     is lower for an action that checks its own input by hand.
+- **Code with `?.` in it went unseen in many places.** Every rule reads `a?.b` like `a.b` now, so
+  `if (!account?.id) return res.status(401)` is a check and `fetch(body?.url)` goes where
+  someone sent it.
 - **One file could end the whole scan.** A rule that failed on one, on an expression of thousands of
   strings for one, ended it with exit code 2 and no report. The rest is scanned now, and the rule that
   failed is reported on that file: a critical for a security rule, so a check that couldn't run still
