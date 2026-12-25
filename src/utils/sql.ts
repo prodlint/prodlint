@@ -79,12 +79,15 @@ function cleansQuotes(node: Node, quote: At['quote']): boolean {
   const name = calledName(node)
   if (!/^replace(?:All)?$/.test(name)) return false
   const [from, to] = (node as { arguments: Node[] }).arguments
-  if (to?.type !== 'StringLiteral') return false
-  if (from?.type === 'StringLiteral') return quote !== null && name === 'replaceAll' && from.value === quote && to.value === quote + quote
-  if (from?.type !== 'RegExpLiteral' || !from.flags.includes('g')) return false
-  if (quote !== null && from.pattern.includes(quote) && /^\(?['"]\)?$|^\[[^\]^][^\]]*\]$/.test(from.pattern)) return to.value === quote + quote || /^\$[&1]\$[&1]$/.test(to.value)
+  const written = (text: Node | undefined) =>
+    text?.type === 'StringLiteral' ? text.value : text?.type === 'TemplateLiteral' && text.expressions.length === 0 ? text.quasis[0].value.cooked : null
+  const put = written(to)
+  if (put === null || put === undefined) return false
+  if (from?.type !== 'RegExpLiteral') return quote !== null && name === 'replaceAll' && written(from) === quote && put === quote + quote
+  if (!from.flags.includes('g')) return false
+  if (quote !== null && from.pattern.includes(quote) && /^\(?['"]\)?$|^\[[^\]^][^\]]*\]$/.test(from.pattern)) return put === quote + quote || /^\$[&1]\$[&1]$/.test(put)
   // Everything but letters, digits and the like
-  return /^(?:\\W|\[\^(?:\\[wd]|\w-\w|\\?[\w.-])+\])\+?$/.test(from.pattern) && /^[\w-]*$/.test(to.value)
+  return /^(?:\\W|\[\^(?:\\[wd]|\w-\w|\\?[\w.-])+\])\+?$/.test(from.pattern) && /^[\w-]*$/.test(put)
 }
 
 /** Reads one string of SQL, through the names it's put together from */

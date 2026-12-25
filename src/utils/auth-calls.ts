@@ -241,7 +241,10 @@ export function callerChecks(file: FileContext, program: Program, more: RegExp[]
       } else if (parent?.type !== 'BinaryExpression') {
         if (node.type === 'NumericLiteral' && node.value === 401) best = surer(best, 'likely')
         // A 403 alone can be a switch: 'disabled in read-only mode'
-        else if (node.type === 'StringLiteral') best = surer(best, UNAUTHORIZED.test(node.value) ? 'likely' : node.value.length < 80 && FORBIDDEN.test(node.value) ? 'maybe' : 'no')
+        else if (node.type === 'StringLiteral' || node.type === 'TemplateElement') {
+          const said = node.type === 'StringLiteral' ? node.value : node.value.raw
+          best = surer(best, UNAUTHORIZED.test(said) ? 'likely' : said.length < 80 && FORBIDDEN.test(said) ? 'maybe' : 'no')
+        }
       }
       if (best === 'no' && readsSecret(node) && !isInBody(node)) best = 'maybe'
       return best === 'yes'

@@ -417,7 +417,9 @@ export function readServerRoutes(file: FileContext, asks: Asks, served: boolean,
     const middleware = handlers.filter(handler => handler !== last)
     // app.all('/api/*', requireAuth) goes on to the routes after it, as app.use() does
     const alone = !isFunction(unwrapExpression(last)) || ((last as { params?: Node[] }).params?.length ?? 0) > 2
-    const goesOn = name === 'all' && !chained && alone ? guardOf(last) : 'nothing'
+    const goesOn = name === 'all' && alone ? guardOf(last) : 'nothing'
+    // In a chain it's read with the methods after it
+    if (goesOn !== 'nothing' && chained) return
     if (goesOn !== 'nothing') {
       found.push({ at, app, use: { prefix: path, guard: goesOn, mounted: [] } })
       return
