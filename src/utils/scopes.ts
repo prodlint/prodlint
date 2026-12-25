@@ -1,4 +1,5 @@
 import type { Node } from '@babel/types'
+import { walkAST } from './ast.js'
 
 /** What a file sets a name to */
 export interface Binding {
@@ -43,18 +44,10 @@ function declared(pattern: Node | null | undefined, names: string[] = []): strin
 
 /** Depth-first, as walkAST goes, with the scope each node is in: `enter` returns its children's */
 function walkScoped(node: Node, scope: Scope, enter: (node: Node, scope: Scope) => Scope): void {
-  const inner = enter(node, scope)
-  for (const key of Object.keys(node)) {
-    if (key === 'start' || key === 'end' || key === 'loc' || key === 'type') continue
-    const val = (node as any)[key]
-    if (Array.isArray(val)) {
-      for (const item of val) {
-        if (item && typeof item === 'object' && item.type) walkScoped(item, inner, enter)
-      }
-    } else if (val && typeof val === 'object' && val.type) {
-      walkScoped(val, inner, enter)
-    }
-  }
+  const scopes = new Map<Node | null, Scope>([[null, scope]])
+  walkAST(node, (current, parent) => {
+    scopes.set(current, enter(current, scopes.get(current === node ? null : parent)!))
+  })
 }
 
 /**

@@ -1,8 +1,7 @@
 import type { Node } from '@babel/types'
-import { isTaggedTemplateSql, subtreeContains, unwrapExpression, walkAST } from './ast.js'
+import { isTaggedTemplateSql, unwrapExpression, walkAST } from './ast.js'
 import { calledName, isConstantName, readValues } from './values.js'
 import type { Values } from './values.js'
-import type { Binding } from './scopes.js'
 
 /**
  * What a string of SQL takes in. `value`: something where a value goes, or the request's own
@@ -16,132 +15,279 @@ const worst = (a: TakesIn, b: TakesIn): TakesIn => (RANK[a] >= RANK[b] ? a : b)
 
 const STATEMENT = /^\s*\(?\s*(?:SELECT|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE)\b/
 // The start of a statement further on in a string that's put together with +
-const STATEMENT_INSIDE = /\b(?:SELECT\s|INSERT\s+INTO\s|UPDATE\s+\S+\s+SET\s|DELETE\s+FROM\s|DROP\s+(?:TABLE|INDEX|VIEW|SCHEMA|DATABASE)\s)/
+const STATEMENT_INSIDE = /\b(?:SELECT\s|INSERT\s+INTO\s|UPDATE\s+\S+\s+SET\s|DELETE\s+FROM\s|DROP\s+(?:TABLE|INDEX|VIEW|SCHEMA|DATABASE)\s|WHERE\s|VALUES\s*\(|ORDER\s+BY\s)/
 const RUNS_QUERY = /^(?:query|execute|raw)$/
 // A tag that only puts its text together, so what's in the `${}` lands in it as written
 const PLAIN_TAG = /^(?:raw|dedent|outdent|stripIndents?|oneLine|html|css)$|unsafe$/i
 
-// escapeId(name), quoteIdent(table), sqlString(value), mysql.escape(x), pgFormat.literal(x)
-const ESCAPES = /escape|quote|sanitize|ident(?:ifier)?$|literal$|^sql(?:ite)?(?:Value|String|Text|Number|Literal|Param)$/i
-// A value that's been through one of those, by its name: escaped, quotedName
-const ESCAPED_NAME = /^(?:escaped|quoted)(?![a-z])|(?:Escaped|Quoted)$/
-const PLACEHOLDERS = /placeholders?$|^(?:param|bind)(?:Marks|List|Slots)$|^questionMarks$/i
+// Escapes for SQL and says so: escapeId(name), quoteIdent(table), sqlString(value), mysql.escape(x).
+// Not sanitizeInput() or escapeHtml(), which clean something for somewhere else, or nothing at all
+const ESCAPES_SQL = /^(?:escape|(?:pg|mysql|sql|sqlite|db)?_?escape_?(?:Id|Identifiers?|Literal|Str|String|Sql|SQL|SqlString|Value|Name|Column|Table|Param|Quotes?|SingleQuotes?)|(?:sql|SQL|pg|mysql|sqlite)_?(?:Escape|Quote|Str|String|Value|Literal|Text|Number|Ident|Identifier)|quote_?(?:Ident|Identifiers?|Id|Literal|Name|Table|TableName|Column|ColumnName|String|Sql|SQL|Value)|to_?(?:Sql|SQL)_?(?:String|Value|Literal))$/
+// format.literal(x) and format.ident(x) of pg-format. Not sequelize.literal(x), which is the opposite
+const FORMATTER = /^(?:pg)?_?format$/i
+// A value that's been through one of those, by its name alone, and a list of question marks
+const ESCAPED_NAME = /^escaped(?![a-z])|Escaped$/
+// Only outside of quotes: '${quotedText}' has a second pair, so the name means something else
+const OUTSIDE_QUOTES = /^quoted(?![a-z])|Quoted$|placeholders?$|^(?:param|bind)(?:Marks|List|Slots)$|^questionMarks$/i
+// Made here and not by who's asking: an id, a date
+const GENERATED = /^(?:toISOString|randomUUID|uuid|uuidv\d|nanoid|createId|cuid)$/
+// What gives back the text it's called on
+const KEEPS_TEXT = /^(?:trim|trimStart|trimEnd|toLowerCase|toUpperCase|toString|concat|slice|substring)$/
 
 // Where a value goes, by the SQL right before it. A quote is looked at apart from this
-const BEFORE_VALUE = /(?:[=<>]|\b(?:LIKE|ILIKE|REGEXP|MATCH|LIMIT|OFFSET|BETWEEN|THEN|ELSE)|\bBETWEEN\s+\S{1,40}\s+AND|\b(?:IN|ANY|ALL|AGAINST)\s*\((?:[^()]*,)?|\bVALUES\s*\((?:[^()]|\([^()]*\))*)\s*\(?\s*$/i
+const BEFORE_VALUE = /(?:[=<>]|\|\||\b(?:LIKE|ILIKE|REGEXP|MATCH|LIMIT|OFFSET|BETWEEN|THEN|ELSE|INTERVAL)|\bBETWEEN\s+\S{1,40}\s+AND|\b(?:IN|ANY|ALL|AGAINST)\s*\((?:[^()]*,)?|\bVALUES\s*(?:\((?:[^()]|\([^()]*\))*\)\s*,\s*)*\((?:[^()]|\([^()]*\))*|\w\s+[-+/%])\s*\(?\s*$/i
 // As far back as that looks
 const LOOK_BACK = 300
+// How much of a file one string is followed through, by the names it's put together from
+const MAX_STEPS = 2000
+const MAX_DEPTH = 100
 
 interface At {
   /** The SQL so far, its end at least, with a NUL for what it took in */
   text: string
-  /** Inside a string: '…' */
-  quoted: boolean
+  /** The quote it's inside of, if any */
+  quote: "'" | '"' | null
+  /** What was before that quote: MySQL and SQLite read "…" as a string, but a name there is a name */
+  before: string
 }
 
 function append(at: At, sql: string): At {
-  let quoted = at.quoted
-  for (const c of sql) if (c === "'") quoted = !quoted
-  return { text: (at.text + sql).slice(-LOOK_BACK), quoted }
+  let { quote, before } = at
+  let from = -1
+  for (let i = 0; i < sql.length; i++) {
+    const c = sql[i]
+    if (c === quote) quote = null
+    else if (quote === null && (c === "'" || c === '"')) {
+      quote = c
+      from = i
+    }
+  }
+  if (from !== -1) before = (at.text + sql.slice(Math.max(0, from - LOOK_BACK), from)).slice(-LOOK_BACK)
+  return { text: (at.text + sql.slice(-LOOK_BACK)).slice(-LOOK_BACK), quote, before }
 }
 
-/** name.replace(/'/g, "''"): a quote can't end the string it's put in */
-function doublesQuotes(node: Node): boolean {
-  if (!/^replace(?:All)?$/.test(calledName(node))) return false
-  const [from, to] = (node as { arguments: Node[] }).arguments
-  return (from?.type === 'RegExpLiteral' ? from.pattern : from?.type === 'StringLiteral' ? from.value : '').includes("'") &&
-    to?.type === 'StringLiteral' && /''|\\/.test(to.value)
-}
+/** Whether what comes next is a value, and not a table, a column or a piece of SQL */
+const takesValue = (at: At): boolean =>
+  at.quote === "'" || BEFORE_VALUE.test(at.quote === '"' ? at.before : at.text.replace(/`$/, ''))
 
 /**
- * A list where each element is escaped, or is the placeholder of a value that's passed apart:
- * ids.map(id => escape(id)).join(','), ids.map(sqlString).join(','), columns.map(c => '@' + c).join(',')
+ * Whether a call gives text that can't end the string it's put in. name.replace(/'/g, "''") can't
+ * inside of quotes, and does nothing outside of them; without the g only the first is doubled.
+ * name.replace(/\W/g, '') leaves nothing that could anywhere
  */
-function escapesEach(node: Node): boolean {
-  if (calledName(node) !== 'join') return false
-  const list = unwrapExpression(((node as { callee: Node }).callee as { object?: Node }).object ?? node)
-  if (list.type === 'Identifier') return PLACEHOLDERS.test(list.name)
-  if (calledName(list) !== 'map') return false
-  const callback = unwrapExpression((list as { arguments: Node[] }).arguments[0] ?? list)
-  if (callback.type === 'Identifier') return ESCAPES.test(callback.name)
-  if (callback.type !== 'ArrowFunctionExpression') return false
-  return ESCAPES.test(calledName(callback.body)) || /^[@:$]$/.test(startOf(callback.body))
+function cleansQuotes(node: Node, quote: At['quote']): boolean {
+  const name = calledName(node)
+  if (!/^replace(?:All)?$/.test(name)) return false
+  const [from, to] = (node as { arguments: Node[] }).arguments
+  if (to?.type !== 'StringLiteral') return false
+  if (from?.type === 'StringLiteral') return quote !== null && name === 'replaceAll' && from.value === quote && to.value === quote + quote
+  if (from?.type !== 'RegExpLiteral' || !from.flags.includes('g')) return false
+  if (quote !== null && from.pattern.includes(quote) && /^\(?['"]\)?$|^\[[^\]^][^\]]*\]$/.test(from.pattern)) return to.value === quote + quote || /^\$[&1]\$[&1]$/.test(to.value)
+  // Everything but letters, digits and the like
+  return /^(?:\\W|\[\^(?:\\[wd]|\w-\w|\\?[\w.-])+\])\+?$/.test(from.pattern) && /^[\w-]*$/.test(to.value)
 }
 
-// What each name of a file turned out to be, so one that many others are built from is read once
-const harmlessNames = new WeakMap<Values, Map<Binding, boolean>>()
+/** Reads one string of SQL, through the names it's put together from */
+class Reader {
+  private steps = 0
+  constructor(private readonly values: Values) {}
 
-function isHarmless(node: Node, values: Values, depth = 0): boolean {
-  node = unwrapExpression(node)
-  if (values.isConstant(node) || values.isNumber(node) || isConstantName(node)) return true
-  if (ESCAPES.test(calledName(node)) || doublesQuotes(node) || escapesEach(node)) return true
-  if (node.type === 'Identifier') {
-    if (PLACEHOLDERS.test(node.name) || ESCAPED_NAME.test(node.name)) return true
-    const binding = values.bindingOf(node)
-    if (depth > 40 || !binding?.constant || binding.values.length !== 1) return false
-    let names = harmlessNames.get(values)
-    if (!names) harmlessNames.set(values, names = new Map())
-    const before = names.get(binding)
-    if (before !== undefined) return before
-    names.set(binding, false) // Until it's known: one that leads back to itself isn't
-    const harmless = isHarmless(binding.values[0].node, values, depth + 1)
-    names.set(binding, harmless)
-    return harmless
+  /** Reads a piece where it stands: what it takes in, and the SQL after it */
+  read(node: Node, at: At, depth = 0): { takes: TakesIn; at: At } {
+    const { values } = this
+    node = unwrapExpression(node)
+    if (node.type === 'StringLiteral') return { takes: 'nothing', at: append(at, node.value) }
+    if (++this.steps > MAX_STEPS || depth > MAX_DEPTH) return this.unknown(node, at)
+    if (node.type === 'TemplateLiteral') {
+      let takes: TakesIn = 'nothing'
+      node.quasis.forEach((quasi, i) => {
+        at = append(at, quasi.value.cooked ?? quasi.value.raw)
+        const expression = node.expressions[i]
+        if (!expression) return
+        const inner = this.read(expression, at, depth + 1)
+        takes = worst(takes, inner.takes)
+        at = inner.at
+      })
+      return { takes, at }
+    }
+    if (values.isNumber(node)) return { takes: 'nothing', at: append(at, '\0') }
+    if (node.type === 'BinaryExpression' && node.operator === '+') {
+      // A long query is a chain of hundreds: down its left side in a loop, not by calling itself
+      const parts: Node[] = []
+      let left: Node = node
+      while (left.type === 'BinaryExpression' && left.operator === '+') {
+        parts.push(left.right)
+        left = unwrapExpression(left.left)
+      }
+      let takes: TakesIn = 'nothing'
+      for (const part of [left, ...parts.reverse()]) {
+        const inner = this.read(part, at, depth + 1)
+        takes = worst(takes, inner.takes)
+        at = inner.at
+      }
+      return { takes, at }
+    }
+    if (node.type === 'ConditionalExpression') {
+      const [yes, no] = [this.read(node.consequent, at, depth + 1), this.read(node.alternate, at, depth + 1)]
+      // SORTS.includes(sort) ? sort : 'id': looked up, if in a way this can't follow
+      const takes = yes.takes === 'value' && values.looksUp(node.test) ? 'name' : yes.takes
+      return { takes: worst(takes, no.takes), at: yes.at }
+    }
+    if (node.type === 'LogicalExpression') {
+      const right = this.read(node.right, at, depth + 1)
+      return node.operator === '&&' ? right : { takes: worst(this.read(node.left, at, depth + 1).takes, right.takes), at: right.at }
+    }
+    if (node.type === 'Identifier') return this.readName(node, at, depth)
+    if (values.isConstant(node)) return { takes: 'nothing', at: append(at, '\0') }
+    if (isConstantName(node) && !values.isTyped(node)) return { takes: 'nothing', at: append(at, '\0') }
+    if (node.type === 'CallExpression' || node.type === 'OptionalCallExpression') return this.readCall(node, at, depth)
+    return this.unknown(node, at)
   }
-  if (node.type === 'TemplateLiteral') return node.expressions.every(e => isHarmless(e, values, depth + 1))
-  if (node.type === 'BinaryExpression') return isHarmless(node.left, values, depth + 1) && isHarmless(node.right, values, depth + 1)
-  if (node.type === 'ConditionalExpression') return isHarmless(node.consequent, values, depth + 1) && isHarmless(node.alternate, values, depth + 1)
-  return false
-}
 
-/** Reads a piece of a string where it stands: what it takes in, and the SQL after it */
-function read(node: Node, at: At, values: Values): { takes: TakesIn; at: At } {
-  node = unwrapExpression(node)
-  if (node.type === 'StringLiteral') return { takes: 'nothing', at: append(at, node.value) }
-  if (node.type === 'TemplateLiteral') {
+  /** Something the file doesn't show: an injection where a value goes, or where it's the request's own text */
+  private unknown(node: Node, at: At): { takes: TakesIn; at: At } {
+    const after = append(at, '\0')
+    if (!this.values.isLookedUp(node)) return { takes: this.values.isTyped(node) || takesValue(at) ? 'value' : 'name', at: after }
+    // Looked up in a list somewhere in the file, and maybe before this
+    return { takes: 'name', at: after }
+  }
+
+  private readName(node: Extract<Node, { type: 'Identifier' }>, at: At, depth: number): { takes: TakesIn; at: At } {
+    const { values } = this
+    const set = values.bindingOf(node)?.values ?? []
+    if (set.length === 0) {
+      if (isConstantName(node)) return { takes: 'nothing', at: append(at, '\0') }
+      // A parameter that's called quotedName: whoever hands it over says so, and that's all
+      const { takes, at: after } = this.unknown(node, at)
+      const said = ESCAPED_NAME.test(node.name) || (at.quote === null && OUTSIDE_QUOTES.test(node.name))
+      return { takes: said && !values.isTyped(node) ? 'name' : takes, at: after }
+    }
+    if (values.isLookedUp(node)) return { takes: 'name', at: append(at, '\0') }
+    // The one string it holds, as if it were written here
+    if (set.length === 1 && unwrapExpression(set[0].node).type !== 'ArrayExpression') {
+      const only = this.read(set[0].node, at, depth + 1)
+      // const TABLE = config.table
+      return only.takes !== 'nothing' && isConstantName(node) && !values.isTyped(node) ? { ...only, takes: 'nothing' } : only
+    }
+    // let where = ''; where += ` AND name = '${name}'`: each piece, on its own
     let takes: TakesIn = 'nothing'
-    node.quasis.forEach((quasi, i) => {
-      at = append(at, quasi.value.cooked ?? quasi.value.raw)
-      const expression = node.expressions[i]
-      if (!expression) return
-      const inner = read(expression, at, values)
-      takes = worst(takes, inner.takes)
-      at = inner.at
+    for (const { node: value, append: added } of set) takes = worst(takes, this.read(value, added ? { ...at, text: '' } : at, depth + 1).takes)
+    return { takes, at: append(at, '\0') }
+  }
+
+  private readCall(node: Extract<Node, { type: 'CallExpression' | 'OptionalCallExpression' }>, at: At, depth: number): { takes: TakesIn; at: At } {
+    const { values } = this
+    const name = calledName(node)
+    const callee = unwrapExpression(node.callee)
+    const nothing = { takes: 'nothing' as const, at: append(at, '\0') }
+    if (cleansQuotes(node, at.quote) || GENERATED.test(name)) return nothing
+    if (callee.type === 'Identifier') {
+      const own = values.functionOf(callee)
+      // What it does, where the file has it
+      if (own) return this.cleans(own) ? nothing : this.unknown(node, at)
+      if (name === 'String' && node.arguments.length === 1) return this.read(node.arguments[0], at, depth + 1)
+      return ESCAPES_SQL.test(name) ? nothing : this.unknown(node, at)
+    }
+    if (callee.type !== 'MemberExpression' && callee.type !== 'OptionalMemberExpression') return this.unknown(node, at)
+    if (ESCAPES_SQL.test(name)) return nothing
+    if (/^(?:literal|ident)$/.test(name) && callee.object.type === 'Identifier' && FORMATTER.test(callee.object.name)) return nothing
+    if (KEEPS_TEXT.test(name)) return { ...this.read(callee.object, at, depth + 1), at: nothing.at }
+    if (name !== 'join') return this.unknown(node, at)
+    const items = this.readItems(callee.object, at, depth + 1)
+    // ids.join(','): not a list the file shows
+    return items ? { takes: items, at: nothing.at } : this.unknown(node, at)
+  }
+
+  /** What each string of a list takes in, joined where it stands, or null for a list out of sight */
+  private readItems(list: Node, at: At, depth: number): TakesIn | null {
+    list = unwrapExpression(list)
+    if (++this.steps > MAX_STEPS || depth > MAX_DEPTH) return null
+    const all = (items: Node[]): TakesIn => items.reduce<TakesIn>((takes, item) => {
+      if (takes === 'value') return takes
+      if (item.type === 'SpreadElement') return worst(takes, this.readItems(item.argument, at, depth + 1) ?? this.unknown(item.argument, at).takes)
+      return worst(takes, this.read(item, at, depth + 1).takes)
+    }, 'nothing')
+    if (list.type === 'ArrayExpression') return all(list.elements.filter((e): e is NonNullable<typeof e> => e !== null))
+    if (list.type === 'Identifier') {
+      const known = this.values.itemsOf(list)
+      if (known && (known.whole || known.items.length > 0)) return known.whole ? all(known.items) : worst('name', all(known.items))
+      const set = this.values.bindingOf(list)?.values ?? []
+      if (set.length === 1 && !known?.whole) return this.readItems(set[0].node, at, depth + 1)
+      return OUTSIDE_QUOTES.test(list.name) ? 'name' : null
+    }
+    // q.where.join(' AND ')
+    if (list.type === 'MemberExpression') {
+      const known = this.values.itemsOf(list)
+      if (known && known.items.length > 0) return worst('name', all(known.items))
+    }
+    if (list.type === 'ConditionalExpression') return worst(this.readItems(list.consequent, at, depth + 1) ?? 'name', this.readItems(list.alternate, at, depth + 1) ?? 'name')
+    if (this.values.isConstant(list)) return 'nothing'
+    if (list.type !== 'CallExpression' && list.type !== 'OptionalCallExpression') return null
+    const callee = unwrapExpression(list.callee)
+    if (callee.type !== 'MemberExpression' && callee.type !== 'OptionalMemberExpression') return null
+    const name = calledName(list)
+    if (/^(?:filter|slice|sort|reverse|flat)$/.test(name)) return this.readItems(callee.object, at, depth + 1)
+    if (name !== 'map' && name !== 'flatMap') return null
+    const callback = unwrapExpression(list.arguments[0] ?? callee)
+    if (callback.type === 'Identifier') {
+      const own = this.values.functionOf(callback)
+      if (own ? this.cleans(own) : ESCAPES_SQL.test(callback.name) || /^(?:Number|parseInt|parseFloat)$/.test(callback.name)) return 'nothing'
+      return own ? this.readReturns(own, at, depth) : null
+    }
+    return /Function/.test(callback.type) ? this.readReturns(callback, at, depth) : null
+  }
+
+  /** What a function gives back takes in */
+  private readReturns(fn: Node, at: At, depth: number): TakesIn {
+    const { body } = fn as { body: Node }
+    if (body.type !== 'BlockStatement') return this.readPiece(body, at, depth)
+    let takes: TakesIn = 'nothing'
+    walkAST(body, (node) => {
+      if (node.type === 'ReturnStatement' && node.argument) takes = worst(takes, this.readPiece(node.argument, at, depth))
     })
-    return { takes, at }
+    return takes
   }
-  if (node.type === 'BinaryExpression' && node.operator === '+' && !values.isNumber(node)) {
-    // A long query is a chain of hundreds: down its left side in a loop, not by calling itself
-    const parts: Node[] = []
-    let left: Node = node
-    while (left.type === 'BinaryExpression' && left.operator === '+') {
-      parts.push(left.right)
-      left = unwrapExpression(left.left)
-    }
-    let takes: TakesIn = 'nothing'
-    for (const part of [left, ...parts.reverse()]) {
-      const inner = read(part, at, values)
-      takes = worst(takes, inner.takes)
-      at = inner.at
-    }
-    return { takes, at }
+
+  /** columns.map(c => '@' + c) and c => `:${c}` name the placeholder of a value that's passed apart */
+  private readPiece(node: Node, at: At, depth: number): TakesIn {
+    if (/^[@:$]$/.test(startOf(node, this.values))) return at.quote === null ? 'nothing' : 'value'
+    return this.read(node, at, depth + 1).takes
   }
-  if (node.type === 'ConditionalExpression') {
-    const [yes, no] = [read(node.consequent, at, values), read(node.alternate, at, values)]
-    return { takes: worst(yes.takes, no.takes), at: yes.at }
+
+  /** Whether a function of the file escapes for SQL, or lets through only what a regex or a list allows */
+  private cleans(fn: Node): boolean {
+    let looksUp = false
+    let refuses = false
+    let escapes = false
+    walkAST(fn, (node) => {
+      if (node.type === 'CallExpression') {
+        if (cleansQuotes(node, "'") || cleansQuotes(node, '"') || ESCAPES_SQL.test(calledName(node))) escapes = true
+        if (/^(?:test|includes|has)$/.test(calledName(node)) && this.values.looksUp(node)) looksUp = true
+      }
+      if (node.type === 'ThrowStatement') refuses = true
+    })
+    return escapes || (looksUp && refuses) || (fn as { body: Node }).body.type !== 'BlockStatement' && this.values.isNumber((fn as { body: Node }).body)
   }
-  const after = append(at, '\0')
-  if (values.isRequest(node)) return { takes: 'value', at: after }
-  if (isHarmless(node, values)) return { takes: 'nothing', at: after }
-  // Between double quotes it's a name, unless it's where a value goes: MySQL reads those as a string
-  return { takes: at.quoted || BEFORE_VALUE.test(at.text.replace(/["`]$/, '')) ? 'value' : 'name', at: after }
 }
 
-/** Every part of the text that a string shows, for a look at whether it's SQL */
-function startOf(node: Node): string {
-  node = unwrapExpression(node)
-  while (node.type === 'BinaryExpression') node = unwrapExpression(node.left)
-  return node.type === 'StringLiteral' ? node.value : node.type === 'TemplateLiteral' ? node.quasis[0].value.raw : ''
+/** The start of the text that a string shows, for a look at whether it's SQL */
+function startOf(node: Node, values: Values): string {
+  for (let steps = 0; steps < MAX_STEPS; steps++) {
+    node = unwrapExpression(node)
+    if (node.type === 'BinaryExpression') node = node.left
+    else if (node.type === 'StringLiteral') return node.value
+    else if (node.type === 'TemplateLiteral') {
+      const text = node.quasis[0].value.raw
+      if (text !== '' || node.expressions.length === 0) return text
+      node = node.expressions[0]
+    } else if (node.type === 'Identifier') {
+      // `${BASE} WHERE id = ${id}`
+      const [value] = values.bindingOf(node)?.values ?? []
+      if (!value) return ''
+      node = value.node
+    } else return ''
+  }
+  return ''
 }
 
 /**
@@ -151,36 +297,47 @@ function startOf(node: Node): string {
  * DELETE in it
  */
 export function readSqlStrings(program: Node): (line: number) => TakesIn {
-  const templates = new Map<number, Node[]>()
+  const templates: { line: number; run: boolean; node: Node }[] = []
   const sums: { from: number; to: number; node: Node }[] = []
   walkAST(program, (node, parent) => {
     if (!node.loc) return
     if (node.type === 'TemplateLiteral') {
       // A tag is handed the values apart from the text: sql`…`, and postgres.js's tx`…`
       if (parent?.type === 'TaggedTemplateExpression' && (isTaggedTemplateSql(parent) || !PLAIN_TAG.test(tagName(parent.tag)))) return
-      const run = parent !== null && RUNS_QUERY.test(calledName(parent))
-      if (!run && !STATEMENT.test(node.quasis[0].value.raw)) return
-      const line = node.loc.start.line
-      templates.set(line, [...(templates.get(line) ?? []), node])
+      templates.push({ line: node.loc.start.line, run: parent !== null && RUNS_QUERY.test(calledName(parent)), node })
     } else if (node.type === 'BinaryExpression' && node.operator === '+') {
       if (parent?.type === 'BinaryExpression' && parent.operator === '+') return
       sums.push({ from: node.loc.start.line, to: node.loc.end.line, node })
     }
   })
 
-  let values: Values | undefined
-  const START: At = { text: '', quoted: false }
-  return (line) => {
-    values ??= readValues(program)
-    let takes: TakesIn = 'nothing'
-    for (const node of templates.get(line) ?? []) takes = worst(takes, read(node, START, values).takes)
+  // Every string once, however many lines ask about it
+  let lines: Map<number, TakesIn> | undefined
+  const readAll = () => {
+    const values = readValues(program)
+    const read = (node: Node) => new Reader(values).read(node, { text: '', quote: null, before: '' }).takes
+    const found = new Map<number, TakesIn>()
+    const add = (line: number, takes: TakesIn) => found.set(line, worst(found.get(line) ?? 'nothing', takes))
+    for (const { line, run, node } of templates) if (run || STATEMENT.test(startOf(node, values))) add(line, read(node))
     for (const { from, to, node } of sums) {
-      if (from > line || to < line) continue
-      if (!STATEMENT.test(startOf(node)) && !subtreeContains(node, n => STATEMENT_INSIDE.test(n.type === 'StringLiteral' ? n.value : n.type === 'TemplateElement' ? n.value.raw : ''))) continue
-      takes = worst(takes, read(node, START, values).takes)
+      if (!STATEMENT.test(startOf(node, values)) && !saysStatement(node)) continue
+      const takes = read(node)
+      if (takes !== 'nothing') for (let line = from; line <= to; line++) add(line, takes)
     }
-    return takes
+    return found
   }
+  return line => (lines ??= readAll()).get(line) ?? 'nothing'
+}
+
+/** Whether one of the strings a `+` puts together has a statement in it */
+function saysStatement(sum: Node): boolean {
+  const left = [sum]
+  while (left.length > 0) {
+    const node = unwrapExpression(left.pop()!)
+    if (node.type === 'BinaryExpression') left.push(node.left, node.right)
+    else if (node.type === 'StringLiteral' ? STATEMENT_INSIDE.test(node.value) : node.type === 'TemplateLiteral' && node.quasis.some(q => STATEMENT_INSIDE.test(q.value.raw))) return true
+  }
+  return false
 }
 
 function tagName(tag: Node): string {

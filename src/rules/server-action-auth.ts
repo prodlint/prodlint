@@ -1329,8 +1329,8 @@ const INSISTS = /^(?:require|assert|ensure|enforce|guard|must|authorize|check|ve
  * something, and one whose code isn't here are taken for checked. All are when the check is outside
  * every function, or in one that isn't followed from the actions
  */
-function actionsWithoutCheck(file: FileContext, program: Program, open: Node[]): Node[] {
-  const asks = callerChecks(file, program, AUTH_PATTERNS)
+function actionsWithoutCheck(file: FileContext, program: Program, open: Node[], project: ProjectContext): Node[] {
+  const asks = callerChecks(file, program, AUTH_PATTERNS, project.servers?.modules)
   const names = new Map<Node, string>()
   const functions: Node[] = []
   for (const st of program.body) {
@@ -1352,7 +1352,7 @@ function actionsWithoutCheck(file: FileContext, program: Program, open: Node[]):
   if (AUTH_PATTERNS.some(p => p.test(around))) return []
   return open.filter((action) => {
     const name = names.get(action)
-    if (!name || saysPublicByDesign(name) || saysAuthFlow(name) || PROVEN_BY_TOKEN.test(nameWords(name).join(' ')) || asks(action)) return false
+    if (!name || saysPublicByDesign(name) || saysAuthFlow(name) || PROVEN_BY_TOKEN.test(nameWords(name).join(' ')) || asks(action) !== 'no') return false
     return !subtreeContains(action, n => INSISTS.test(calledName(n)))
   })
 }
@@ -1385,7 +1385,7 @@ export const serverActionAuthRule: Rule = {
     let { checked, open } = found
     // A check in the file is that of the actions that make it, not of one next to them
     if (hasAuth && file.ast) {
-      const unchecked = actionsWithoutCheck(file, file.ast.program, open)
+      const unchecked = actionsWithoutCheck(file, file.ast.program, open, project)
       if (unchecked.length === 0) return []
       checked = [...checked, ...open.filter(action => !unchecked.includes(action))]
       open = unchecked

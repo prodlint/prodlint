@@ -1,3 +1,4 @@
+import type { Servers } from './utils/server-routes.js'
 export type Severity = 'critical' | 'warning' | 'info'
 
 export type Category = 'security' | 'reliability' | 'performance' | 'ai-quality'
@@ -48,8 +49,8 @@ export interface ProjectContext {
   bundlerAliases?: Set<string>
   /** A package.json declares a server framework: Express, Hono, Fastify, Koa… */
   servesRoutes?: boolean
-  /** A file puts a login check in front of a server's routes, which may be routers of other files */
-  guardsRouters?: boolean
+  /** What the project's files export, and what they put in front of each other's routers */
+  servers?: Servers
   hasAuthMiddleware: boolean
   /** The auth middleware's `config.matcher` keeps it off /api, so it doesn't cover API routes */
   authMiddlewareExcludesApi?: boolean

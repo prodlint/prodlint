@@ -29,7 +29,7 @@ describe('readSqlStrings', () => {
     ['a body taken apart', 'const { table } = await req.json()\ndb.query(`SELECT * FROM ${table}`)'],
     ['a list that is added to', "const p = ['a = 1']; p.push(`b = '${b}'`)\ndb.query(`SELECT * FROM t WHERE x = ${p.join(' AND ')}`)"],
     ['an object that is changed', "const o = { a: '1' }; o.a = input\ndb.query(`SELECT * FROM t WHERE x = ${o.a}`)"],
-    ['a let', "let id = '1'\ndb.query(`SELECT * FROM t WHERE id = ${id}`)"],
+    ['a let', "let id = '1'\nif (input) id = input\ndb.query(`SELECT * FROM t WHERE id = ${id}`)"],
     ['a parameter with a default', "const f = (id = '1') =>\ndb.query(`SELECT * FROM t WHERE id = ${id}`)"],
     ['a tag that only joins the text', 'db.query(dedent`SELECT * FROM t WHERE id = ${id}`)'],
   ])('takes in a value: %s', (_, code) => {

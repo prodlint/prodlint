@@ -1,14 +1,19 @@
 import type { Rule, Finding, FileContext, ProjectContext, Severity } from '../types.js'
 import type { Node, Program } from '@babel/types'
-import { blankNodes, unwrapExpression } from '../utils/ast.js'
-import { AUTH_PATTERNS, callerChecks, isAuthHelper } from '../utils/auth-calls.js'
-import { mayServe, readServerRoutes } from '../utils/server-routes.js'
+import { blankNodes, subtreeContains, unwrapExpression } from '../utils/ast.js'
+import { AUTH_PATTERNS, asksOf, isAuthHelper, surer } from '../utils/auth-calls.js'
+import type { Answer, Asks } from '../utils/auth-calls.js'
+import { calledName } from '../utils/values.js'
+import { mayServe, serverRoutesOf } from '../utils/server-routes.js'
 import type { ServerRoute } from '../utils/server-routes.js'
-import { blankOut, isApiRoute, isCommentLine, isScriptFile, isTestFile, nameWords, saysAuth } from '../utils/patterns.js'
+import { blankOut, isApiRoute, isCommentLine, isLineSuppressed, isScriptFile, isTestFile, nameWords } from '../utils/patterns.js'
 
 // Routes that typically don't need auth, by a word in their path: api/auth, webhooks/stripe,
 // health, (public). A whole word, so "ping" isn't in api/shipping
 const EXEMPT_WORD = /^(?:login|logout|signin|signout|signup|register|registration|callback|webhooks?|health|healthz|healthcheck|ping|cron|inngest|public|csp)$/i
+// A login, by a whole part of the path: api/auth/[...all], oauth/github, api/session. A chat's or a
+// workout's sessions are only things with a start and an end
+const LOGIN_PART = /^(?:(?:next|better)?-?auth|oauth2?|sso|saml|authentication|session|2fa|mfa|otp|passkeys?|webauthn)$/i
 const EXEMPT_WORDS = /\b(?:sign (?:in|out|up)|log (?:in|out)|csp report|forgot password|reset password|verify email)\b/
 // Stripe calls its webhook, and checkout often comes before an account. Not what moves money back
 // or shows an account's billing
@@ -17,7 +22,7 @@ const STRIPE_ACCOUNT = /^(?:refunds?|cancel|portal|payouts?|transfers?|subscript
 function isExempt(path: string): boolean {
   const words = nameWords(path)
   if (words.some(word => EXEMPT_WORD.test(word)) || EXEMPT_WORDS.test(words.join(' ').toLowerCase())) return true
-  if (path.split('/').some(part => saysAuth(part))) return true
+  if (path.split('/').some(part => LOGIN_PART.test(part))) return true
   return words.some(word => /^stripe$/i.test(word)) && !words.some(word => STRIPE_ACCOUNT.test(word))
 }
 
@@ -30,13 +35,52 @@ function urlOf(relativePath: string): string {
 
 // A form that's open to the public, by a word in the route's path
 const PUBLIC_FORM = /^(?:contact|newsletter|waitlist|feedback|subscribe|unsubscribe)$/i
-const isPublicForm = (path: string) => nameWords(path).some(word => PUBLIC_FORM.test(word))
+/** Sending the form, and not reading, sending out or deleting what it took in: POST api/contact, not newsletter/send */
+const isPublicForm = (path: string, methods: string[]) => methods.every(method => /^(?:POST|default|ALL|OPTIONS|\*)$/.test(method)) &&
+  nameWords(path.split('/').pop() ?? '').some(word => PUBLIC_FORM.test(word))
 
-// Changes something, or sends or runs it. A POST that does none of this may only compute. Not
-// res.send(), which answers
-const HAS_EFFECT = /(?<!\b(?:res|response|reply))\.(?:create|insert|update|upsert|delete|remove|save|destroy|put|patch|post|send|query|execute|run|exec|write|unlink|charge|cancel|refund)\w*\s*\(|(?<![\w$.])(?:fetch|insert|update|delete|create|remove|save|send|write|unlink|rm|spawn|exec)\w*\s*\(/i
-// Only this machine can reach it
-const LOCAL_ONLY = /\.listen\s*\([^)]*['"`](?:127\.0\.0\.1|localhost|::1)['"`]|\bhost(?:name)?\s*:\s*['"`](?:127\.0\.0\.1|localhost|::1)['"`]/
+// Changes something, or sends or runs it. A POST that does none of this may only compute
+const EFFECT = /^(?:create|insert|update|upsert|delete|remove|save|destroy|put|patch|post|send|query|execute|run|exec|write|unlink|charge|cancel|refund|bulk|truncate|rename|find\w+And(?:Delete|Remove|Update|Replace))/i
+const EFFECT_ALONE = /^(?:fetch|insert|update|delete|create|remove|save|send|write|unlink|rm|spawn|exec)/i
+// Only computes, reads or answers, whatever its first word is
+const NO_EFFECT = /^(?:create(?:Hash|Hmac|Error|HttpError|ReadStream|Cipher\w*|Decipher\w*|Element|Context|Interface|Response|URL)|send(?:Status|File)|write(?:Head|Status|Continue)|remove(?:Header|Listener|AllListeners)|updateHash|execPath)$/
+
+/** The answer itself, however it's put together: res.status(404).send('Not found'), reply.code(200).send(x) */
+function answers(callee: Node): boolean {
+  let node = unwrapExpression(callee)
+  for (let steps = 0; steps < 20; steps++) {
+    if (node.type === 'MemberExpression') node = unwrapExpression(node.object)
+    else if (node.type === 'CallExpression') node = unwrapExpression(node.callee)
+    else break
+  }
+  return node.type === 'Identifier' && /^(?:res|response|reply|rep)$/.test(node.name)
+}
+
+/** Whether a handler's code changes something, sends it or runs it. Reading isn't: db.query('SELECT …') */
+function hasEffect(handler: Node): boolean {
+  return subtreeContains(handler, (node) => {
+    if (node.type !== 'CallExpression') return false
+    const name = calledName(node)
+    const alone = unwrapExpression(node.callee).type === 'Identifier'
+    if (!(alone ? EFFECT_ALONE : EFFECT).test(name) || NO_EFFECT.test(name) || (!alone && answers(node.callee))) return false
+    const [first] = node.arguments
+    // A GET of something, and crypto.createHash('sha256').update(text)
+    if (alone && name === 'fetch' && node.arguments.length === 1) return false
+    if (name === 'update' && subtreeContains(node.callee, n => /^create(?:Hash|Hmac)$/.test(calledName(n)))) return false
+    const sql = first?.type === 'StringLiteral' ? first.value : first?.type === 'TemplateLiteral' ? first.quasis[0].value.raw : ''
+    return !(/^(?:query|execute|run|exec)$/.test(name) && /^\s*SELECT\b/i.test(sql))
+  })
+}
+
+// Only this machine can reach it: where the server listens, and not where its database is
+const LOCAL_ONLY = /\.listen\s{0,5}\([^)]{0,200}['"`](?:127\.0\.0\.1|localhost|::1)['"`]|\bserve\s{0,5}\(\s{0,5}\{[^}]{0,300}\bhost(?:name)?\s{0,5}:\s{0,5}['"`](?:127\.0\.0\.1|localhost|::1)['"`]/
+
+// A sign-up, which can't ask who's calling: a POST to users that keeps a password. Not one of an
+// admin's, nor a change to an account that's there
+const HASHES = /^(?:hash|hashSync|hashPassword|encryptPassword|scrypt|scryptSync|pbkdf2|pbkdf2Sync)$/
+const isSignUp = (path: string, method: string, handler: Node): boolean =>
+  method === 'POST' && !/admin/i.test(path) && /^(?:users?|accounts?|members?|customers?|people|)$/i.test(path.split('/').pop() ?? '') &&
+  subtreeContains(handler, n => HASHES.test(calledName(n)))
 
 // HTTP methods that indicate mutations (higher risk without auth)
 const MUTATION_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
@@ -64,21 +108,26 @@ function servedUnderApi(relativePath: string): boolean {
 interface Handler {
   method: string // GET … DELETE, 'default' for a Pages Router handler, '*' for export *
   line: number
-  authed: boolean // wrapped in an auth helper
-  local: boolean // its code is in this file, so a missing check is visible here
+  authed: boolean // wrapped in an auth helper, or it asks who's calling
+  local: boolean // its code is in the project, so a missing check is visible here
+  doubt?: Answer // it may ask, in a way that isn't followed
 }
 
-type Verdict = Pick<Handler, 'authed' | 'local'>
+type Verdict = Pick<Handler, 'authed' | 'local' | 'doubt'>
 const AUTHED: Verdict = { authed: true, local: true }
 const LOCAL: Verdict = { authed: false, local: true }
 const ELSEWHERE: Verdict = { authed: false, local: false }
 
-function handlersFromAst(program: Program, asks: (code: Node) => boolean): Handler[] {
+function handlersFromAst(program: Program, asks: Asks, askElsewhere: (source: string, name: string) => Verdict): Handler[] {
   const imports = new Map<string, string>()
+  const importedNames = new Map<string, string>()
   const bindings = new Map<string, Node>()
   for (const st of program.body) {
     if (st.type === 'ImportDeclaration') {
-      for (const s of st.specifiers) imports.set(s.local.name, st.source.value)
+      for (const s of st.specifiers) {
+        imports.set(s.local.name, st.source.value)
+        importedNames.set(s.local.name, s.type === 'ImportSpecifier' ? (s.imported.type === 'Identifier' ? s.imported.name : s.imported.value) : 'default')
+      }
       continue
     }
     const decl = st.type === 'ExportNamedDeclaration' || st.type === 'ExportDefaultDeclaration' ? st.declaration : st
@@ -102,30 +151,50 @@ function handlersFromAst(program: Program, asks: (code: Node) => boolean): Handl
     return null
   }
 
+  // Each wrapper once: a1 = wrap(a0, a0), a2 = wrap(a1, a1) doubles the work at every step
+  const known = new Map<Node, Verdict>()
   const classify = (node: Node, seen: Set<string>): Verdict => {
     node = unwrapExpression(node)
+    const before = known.get(node)
+    if (before) return before
+    known.set(node, ELSEWHERE)
+    const verdict = read(node, seen)
+    known.set(node, verdict)
+    return verdict
+  }
+  const read = (node: Node, seen: Set<string>): Verdict => {
     switch (node.type) {
       case 'FunctionDeclaration':
       case 'FunctionExpression':
-      case 'ArrowFunctionExpression':
-        return asks(node) ? AUTHED : LOCAL
+      case 'ArrowFunctionExpression': {
+        const answer = asks(node)
+        return answer === 'yes' ? AUTHED : answer === 'no' ? LOCAL : { ...LOCAL, doubt: answer }
+      }
       case 'Identifier': {
         // export const PUT = PATCH, export { handler as GET }; an imported handler's code is elsewhere
         const bound = bindings.get(node.name)
+        const source = imports.get(node.name)
+        if (!bound && source) return askElsewhere(source, importedNames.get(node.name) ?? 'default')
         if (!bound || seen.has(node.name)) return ELSEWHERE
         return classify(bound, new Set(seen).add(node.name))
       }
       case 'CallExpression': {
         const helper = helperOf(node.callee)
         if (helper && isAuthHelper(helper.name, helper.source)) return AUTHED
+        // What the wrapper does, where the project has it: createRoute(handler) of '@/lib/route'
+        const wrapper = helper?.source ? askElsewhere(helper.source, importedNames.get(helper.name) ?? helper.name)
+          : helper && bindings.has(helper.name) ? classify(bindings.get(helper.name)!, new Set(seen).add(helper.name)) : ELSEWHERE
+        if (wrapper.authed) return wrapper
         // Nested wrappers and the wrapped handler: withAxiom(withWorkspace(h)), defaultResponder(handler)
         let local = false
+        let doubt = wrapper.doubt ?? 'no' as Answer
         for (const arg of node.callee.type === 'CallExpression' ? [node.callee, ...node.arguments] : node.arguments) {
           const verdict = classify(arg, seen)
           if (verdict.authed) return verdict
           local ||= verdict.local
+          doubt = surer(doubt, verdict.doubt ?? 'no')
         }
-        return { authed: false, local }
+        return { authed: false, local, doubt }
       }
     }
     return ELSEWHERE
@@ -157,7 +226,7 @@ function handlersFromAst(program: Program, asks: (code: Node) => boolean): Handl
         for (const s of st.specifiers) {
           if (s.type !== 'ExportSpecifier') continue
           const name = s.exported.type === 'Identifier' ? s.exported.name : s.exported.value
-          if (name === 'default' || HANDLER_METHODS.has(name)) add(name, s, st.source ? ELSEWHERE : classify(s.local, new Set()))
+          if (name === 'default' || HANDLER_METHODS.has(name)) add(name, s, st.source ? askElsewhere(st.source.value, s.local.name) : classify(s.local, new Set()))
         }
       }
     } else if (st.type === 'ExportDefaultDeclaration') {
@@ -273,35 +342,37 @@ function codeAround(file: FileContext, program: Program): string {
   return blankNodes(file.content, [...(file.ast?.comments ?? []), ...handlers, ...imports])
 }
 
+const RANK = { critical: 2, warning: 1, info: 0 } as const
+
 /**
  * An Express, Hono, Fastify or Koa app's routes, in whatever file they are. One that changes
- * something with no check in front of it or in its code is critical. It's info where the check may
- * be out of sight: the handler is in another file, or another file puts one in front of its routers
+ * something with no check in front of it or in its code is critical. It's lowered where there may be
+ * one that can't be read: a handler or a router out of sight, or a 401 of its own
  */
 function checkServer(file: FileContext, project: ProjectContext): Finding[] {
   if (!file.ast || isTestFile(file.relativePath) || isScriptFile(file.relativePath) || !mayServe(file.content)) return []
-  let open: { route: ServerRoute; severity: Severity }[]
-  try {
-    const asks = callerChecks(file, file.ast.program)
-    const source = blankNodes(file.content, file.ast.comments ?? [])
-    const { routes } = readServerRoutes(file.ast.program, asks, project.servesRoutes === true)
-    const localOnly = LOCAL_ONLY.test(source)
-    open = routes
-      .filter(route => (MUTATION_METHODS.has(route.method) || route.method === 'ALL') && route.guard !== 'checks')
-      // The file's name is part of what a router is mounted under: routes/auth.ts
-      .filter(route => !isExempt(route.path) && !isExempt(file.relativePath.split('/').pop()!.replace(/\.\w+$/, '')))
-      .filter(route => !(route.handler && asks(route.handler)))
-      .map((route) => {
-        const outOfSight = !route.handler || route.guard === 'attaches' || project.guardsRouters === true || localOnly || isPublicForm(route.path)
-        const code = route.handler ? source.slice(route.handler.start ?? 0, route.handler.end ?? 0) : ''
-        return { route, severity: outOfSight ? 'info' : HAS_EFFECT.test(code) ? 'critical' : 'warning' }
-      })
-  } catch {
-    return [] // Nested too deep to walk
+  const { routes, maybeGuarded } = serverRoutesOf(file, project)
+  const modules = project.servers?.modules
+  let localOnly: boolean | undefined
+  const open: { route: ServerRoute; severity: Severity }[] = []
+  for (const route of routes) {
+    if (!(MUTATION_METHODS.has(route.method) || route.method === 'ALL') || route.guard === 'checks') continue
+    // The file's name is part of what a router is mounted under: routes/auth.ts
+    if (isExempt(route.path) || isExempt(file.relativePath.split('/').pop()!.replace(/\.\w+$/, ''))) continue
+    // One that's meant to be public, which a comment above it says. The others in the file still count
+    if (isLineSuppressed(file.lines, route.line - 1, 'auth-checks')) continue
+    const answer = route.handler ? asksOf(route.elsewhere ?? file, modules)(route.handler) : 'no'
+    if (answer === 'yes') continue
+    const effect = route.handler !== null && hasEffect(route.handler)
+    // app.all('*', (req, res) => res.status(404).json({ … })) answers whatever has no route
+    if (route.handler && !effect && route.method === 'ALL') continue
+    localOnly ??= LOCAL_ONLY.test(blankNodes(file.content, file.ast.comments ?? []))
+    const outOfSight = !route.handler || route.guard === 'attaches' || maybeGuarded || localOnly || answer === 'likely' || isPublicForm(route.path, [route.method]) ||
+      (route.handler !== null && isSignUp(route.path, route.method, route.handler))
+    open.push({ route, severity: outOfSight ? 'info' : effect && answer === 'no' ? 'critical' : 'warning' })
   }
-  const worst = open.find(o => o.severity === 'critical') ?? open.find(o => o.severity === 'warning') ?? open[0]
-  if (!worst) return []
-  const { route, severity } = worst
+  if (open.length === 0) return []
+  const { route, severity } = open.reduce((a, b) => (RANK[b.severity] > RANK[a.severity] ? b : a))
   const others = open.filter(o => o.severity === severity).length - 1
   return [{
     ruleId: 'auth-checks',
@@ -321,7 +392,7 @@ export const authChecksRule: Rule = {
   description: 'Detects API routes that lack authentication checks',
   category: 'security',
   severity: 'warning',
-  fileExtensions: ['ts', 'tsx', 'js', 'jsx'],
+  fileExtensions: ['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs'],
 
   check(file: FileContext, project: ProjectContext): Finding[] {
     if (!isApiRoute(file.relativePath)) return checkServer(file, project)
@@ -330,35 +401,53 @@ export const authChecksRule: Rule = {
     if (isExempt(urlOf(file.relativePath))) return []
 
     // Handlers wrapped in an auth helper, or that ask who's calling, are covered; the rest are exposed
-    let handlers: Handler[]
+    let handlers: Handler[] | undefined
     if (file.ast) {
       const { program } = file.ast
-      handlers = handlersFromAst(program, callerChecks(file, program))
-      // A check in the file outside its handlers may be theirs, in a way that isn't followed
-      if (AUTH_PATTERNS.some(p => p.test(codeAround(file, program)))) return []
-    } else {
+      const modules = project.servers?.modules
+      const askElsewhere = (source: string, name: string): Verdict => {
+        const found = modules?.find(file.relativePath, source, name)
+        const answer = found?.file.ast ? asksOf(found.file, modules)(found.node) : 'no'
+        // A handler of another file is in sight there, but it's that file's to be reported
+        return answer === 'yes' ? AUTHED : { ...ELSEWHERE, doubt: answer }
+      }
+      try {
+        handlers = handlersFromAst(program, asksOf(file, modules), askElsewhere)
+        // A check in the file outside its handlers may be theirs, in a way that isn't followed
+        if (AUTH_PATTERNS.some(p => p.test(codeAround(file, program)))) return []
+      } catch {
+        // Nested too deep to walk: read the lines
+        handlers = undefined
+      }
+    }
+    if (!handlers) {
       if (AUTH_PATTERNS.some(p => p.test(blankOut(file.content, false)))) return []
       handlers = handlersFromText(file)
     }
-    const exposed = handlers.filter(h => !h.authed)
+    // One that's meant to be public, which a comment above it says. The others in the file still count
+    const exposed = handlers.filter(h => !h.authed && !isLineSuppressed(file.lines, h.line - 1, 'auth-checks'))
     if (handlers.length > 0 && exposed.length === 0) return []
 
     // Middleware auth covers the route, unless its matcher keeps it off /api
     const middlewareSkipsRoute = project.hasAuthMiddleware && project.authMiddlewareExcludesApi === true && servedUnderApi(file.relativePath)
     const middlewareAuth = project.hasAuthMiddleware && !middlewareSkipsRoute
-    const publicForm = isPublicForm(urlOf(file.relativePath))
+    const publicForm = isPublicForm(urlOf(file.relativePath), exposed.map(h => h.method))
+    // The worst of them: one that turns people away with a 401 may do so by a check this can't read
+    const open = TRPC_ROUTE.test(file.content) ? [] : exposed.filter(h => h.local && MUTATION_METHODS.has(h.method))
+    const worst = open.find(h => (h.doubt ?? 'no') === 'no') ?? open.find(h => h.doubt === 'maybe')
+    const signUp = worst !== undefined && open.length === 1 && file.ast ? isSignUp(urlOf(file.relativePath), worst.method, file.ast.program) : false
 
     // Determine severity based on context
     let severity: 'critical' | 'warning' | 'info'
     if (middlewareAuth) {
       // Middleware handles auth — just an informational note
       severity = 'info'
-    } else if (publicForm) {
-      // A contact form's route is meant for everyone
+    } else if (publicForm || signUp) {
+      // A contact form's route is meant for everyone, and so is a sign-up's
       severity = 'info'
-    } else if (exposed.some(h => h.local && MUTATION_METHODS.has(h.method)) && !TRPC_ROUTE.test(file.content)) {
+    } else if (worst) {
       // Mutation route without any auth middleware — high confidence risk
-      severity = 'critical'
+      severity = worst.doubt === 'maybe' ? 'warning' : 'critical'
     } else {
       // Read-only GET routes without auth are common (public APIs), and a handler
       // whose code is in another file (an import, a tRPC router) may check auth there

@@ -33,7 +33,7 @@ export const rateLimitingRule: Rule = {
   description: 'Detects API routes without rate limiting',
   category: 'security',
   severity: 'info',
-  fileExtensions: ['ts', 'tsx', 'js', 'jsx'],
+  fileExtensions: ['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs'],
 
   check(file: FileContext, project: ProjectContext): Finding[] {
     if (!isApiRoute(file.relativePath)) return []

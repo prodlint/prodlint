@@ -22,6 +22,11 @@ const NONE = new Set<string>()
 
 // Packages that Next.js resolves itself, installed or not
 const NEXT_PROVIDES = new Set(['server-only', 'client-only'])
+// Nuxt's own dependencies, which it installs for an app and says to import from
+const NUXT_PROVIDES = new Set([
+  'vue', 'vue-router', 'h3', 'nitropack', 'nitro', 'ofetch', 'ufo', 'defu', 'destr', 'ohash', 'hookable', 'consola', 'pathe', 'scule',
+  'unhead', '@unhead/vue', 'unstorage', 'cookie-es', 'klona', 'radix3', '@nuxt/kit', '@nuxt/schema', '@vue/runtime-core', '@vue/reactivity', '@vue/shared',
+])
 
 // Line-level patterns to capture import sources
 const LINE_IMPORT_PATTERNS = [
@@ -105,6 +110,7 @@ export const hallucinatedImportsRule: Rule = {
       IMPLICIT_PACKAGES.has(importPath) || IMPLICIT_PACKAGES.has(pkgName) ||
       project.declaredDependencies.has(pkgName) ||
       (NEXT_PROVIDES.has(pkgName) && project.declaredDependencies.has('next')) ||
+      (NUXT_PROVIDES.has(pkgName) && project.declaredDependencies.has('nuxt')) ||
       // A package can import itself by name, through its own "exports"
       project.packageJson?.name === pkgName
 
@@ -112,13 +118,15 @@ export const hallucinatedImportsRule: Rule = {
     if (file.ast) {
       try {
         const imports = getImportSources(file.ast)
+        // What's imported when the file runs. Its types may be imported first, and say less
+        const run = new Set(imports.filter(i => !i.typeOnly).map(i => getPackageName(i.source)))
         for (const { source: importPath, line, typeOnly } of imports) {
           // Skip relative imports
           if (importPath.startsWith('.') || importPath.startsWith('/')) continue
 
           const pkgName = getPackageName(importPath)
 
-          if (seen.has(pkgName)) continue
+          if (seen.has(pkgName) || (typeOnly && run.has(pkgName))) continue
           if (isKnown(importPath, pkgName)) {
             seen.add(pkgName)
             continue

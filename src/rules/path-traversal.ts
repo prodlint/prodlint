@@ -24,7 +24,7 @@ const SANITIZATION_PATTERNS = [
 ]
 
 // Keeps a path where it belongs: path.basename(name), full.startsWith(root), a check for ..
-const CHECKS_PATH = /\bbasename\s*\(|\.startsWith\s*\(|\bnormalize\s*\(|\brealpath\w*\s*\(|\brelative\s*\(|sanitize|slugify|\.includes\s*\(\s*['"`]\.\.|\b(?:is|assert|check|ensure|validate)\w*(?:Path|Name|Slug|Id|Safe|Inside|Within)\w*\s*\(|\.test\s*\(/i
+const CHECKS_PATH = /\bbasename\s*\(|\.startsWith\s*\(|\bnormalize\s*\(|\brealpath\w*\s*\(|\brelative\s*\(|sanitize|slugify|\.includes\s*\(\s*['"`]\.\.|\b(?:is|assert|check|ensure|validate)\w{0,40}?(?:Path|Name|Slug|Id|Safe|Inside|Within)\w{0,40}\s{0,5}\(|\.test\s*\(/i
 
 const FS_FUNCTION_NAMES = new Set([
   'readFile', 'readFileSync', 'createReadStream',
@@ -42,7 +42,7 @@ export const pathTraversalRule: Rule = {
   description: 'Detects filesystem operations with user-controlled paths — allows reading/writing arbitrary files via ../ sequences',
   category: 'security',
   severity: 'critical',
-  fileExtensions: ['ts', 'tsx', 'js', 'jsx'],
+  fileExtensions: ['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs'],
 
   check(file: FileContext, _project: ProjectContext): Finding[] {
     if (isTestFile(file.relativePath)) return []

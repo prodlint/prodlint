@@ -183,7 +183,7 @@ describe('unsafe-html rule', () => {
     ['nothing', "el.innerHTML = ''"],
     ['a constant', "const CSS = 'a{}'\nconst a = <div dangerouslySetInnerHTML={{ __html: CSS }} />"],
     ['one of a fixed list', "const ICONS = { x: '<path/>' }\nconst a = <svg dangerouslySetInnerHTML={{ __html: ICONS[name] }} />"],
-    ['a counter, as in the Vite template', 'let count = 0\nconst set = (n) => { count = n; el.innerHTML = `Count is ${count}` }'],
+    ['a counter, as in the Vite template', 'let counter = 0\nconst setCounter = (count) => { counter = count; el.innerHTML = `count is ${counter}` }\nel.addEventListener("click", () => setCounter(counter + 1))\nsetCounter(0)'],
     ["an image's address", "import logo from './logo.svg'\nel.innerHTML = `<img src=\"${logo}\">`"],
     ['escaped text', 'el.innerHTML = `<p>${escapeHtml(name)}</p>`'],
     ['no HTML', 'const props = { dangerouslySetInnerHTML: null }'],
@@ -192,10 +192,13 @@ describe('unsafe-html rule', () => {
   })
 
   it('rates HTML by what it is', () => {
-    expect(severities('const a = <style dangerouslySetInnerHTML={{ __html: css }} />')).toEqual(['info'])
-    expect(severities("jsx('style', { dangerouslySetInnerHTML: { __html: css } })")).toEqual(['info'])
+    expect(severities('const a = <style dangerouslySetInnerHTML={{ __html: css }} />')).toEqual(['warning'])
+    expect(severities('const a = <style dangerouslySetInnerHTML={{ __html: Object.entries(THEMES).map(([t, p]) => `${p} { --a: ${t} }`).join("") }} />')).toEqual(['info'])
+    expect(severities("jsx('style', { dangerouslySetInnerHTML: { __html: site.customCss } })")).toEqual(['warning'])
     expect(severities('const a = <script dangerouslySetInnerHTML={{ __html: `init(${id})` }} />')).toEqual(['warning'])
-    expect(severities('const a = <div dangerouslySetInnerHTML={{ __html: qrCodeSvg }} />')).toEqual(['warning'])
+    // What a library draws, by its import: a prop can be called anything
+    expect(severities("import QRCode from 'qrcode'\nconst a = <div dangerouslySetInnerHTML={{ __html: qrCodeSvg }} />")).toEqual(['warning'])
+    expect(severities('const a = <div dangerouslySetInnerHTML={{ __html: qrCodeSvg }} />')).toEqual(['critical'])
   })
 
   it.each([

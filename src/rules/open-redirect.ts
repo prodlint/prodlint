@@ -27,7 +27,7 @@ const SUSPICIOUS_VAR_NAMES = new Set([
 ])
 
 // Looks at where it goes first: next.startsWith('/'), isSafeRedirect(next), new URL(next).origin
-const CHECKS_TARGET = /\.startsWith\s*\(\s*['"`]\/|\.(?:origin|host|hostname)\s*[!=]==?|\b\w*(?:[aA]llow(?:ed|list)|[sS]afe|[sS]anitize|[vV]alid(?:ate)?|[tT]rusted)\w*(?:Url|URL|Redirect|Path|Next|Target|Origin|Destination|Return)\w*|\b(?:ALLOWED|SAFE|TRUSTED)_\w+/
+const CHECKS_TARGET = /\.startsWith\s*\(\s*['"`]\/|\.(?:origin|host|hostname)\s*[!=]==?|\b\w{0,40}?(?:[aA]llow(?:ed|list)|[sS]afe|[sS]anitize|[vV]alid(?:ate)?|[tT]rusted)\w{0,40}?(?:Url|URL|Redirect|Path|Next|Target|Origin|Destination|Return)\w*|\b(?:ALLOWED|SAFE|TRUSTED)_\w+/
 // What a server answers a redirect with, or a browser is sent off by
 const RESPONSE = /^(?:NextResponse|Response|res|response|reply|c|ctx)$/
 
@@ -53,7 +53,7 @@ export const openRedirectRule: Rule = {
   description: 'Detects user-controlled input passed directly to redirect functions',
   category: 'security',
   severity: 'warning',
-  fileExtensions: ['ts', 'tsx', 'js', 'jsx'],
+  fileExtensions: ['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs'],
 
   check(file: FileContext, _project: ProjectContext): Finding[] {
     const findings: Finding[] = []

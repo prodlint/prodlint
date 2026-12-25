@@ -1,14 +1,14 @@
 import fg from 'fast-glob'
 import { resolve, extname, basename } from 'node:path'
-import { buildCommentMap, blankOut, isTestFile } from './patterns.js'
+import { buildCommentMap, blankOut } from './patterns.js'
 import { readTsconfigs } from './tsconfig.js'
 import { readBundlerAliases } from './bundler-aliases.js'
 import { parseFile } from './ast.js'
 import { readPackages, hasRateLimitPackage } from './package-scope.js'
 import { matcherExcludesApi, matcherExcludesPages } from './middleware-matcher.js'
 import { readProjectFile } from './project-files.js'
-import { callerChecks } from './auth-calls.js'
-import { isServerPackage, mayServe, readServerRoutes } from './server-routes.js'
+import { readModules } from './modules.js'
+import { isServerPackage, readServers } from './server-routes.js'
 import type { FileContext, PackageScope, ProjectContext } from '../types.js'
 
 const DEFAULT_IGNORES = [
@@ -16,6 +16,13 @@ const DEFAULT_IGNORES = [
   '**/dist/**',
   '**/build/**',
   '**/.next/**',
+  // What Nuxt, SvelteKit, Vercel's and Cloudflare's builds write
+  '**/.nuxt/**',
+  '**/.output/**',
+  '**/.svelte-kit/**',
+  '**/.vercel/**',
+  '**/.open-next/**',
+  '**/.wrangler/**',
   '**/.git/**',
   '**/coverage/**',
   '**/*.min.js',
@@ -189,17 +196,6 @@ export async function buildProjectContext(
     // No .gitignore
   }
 
-  // A router's file doesn't show a check that the file it's mounted in puts in front of it
-  const servesRoutes = [...declaredDependencies].some(isServerPackage)
-  const guardsRouters = servesRoutes && sources.some((file) => {
-    if (!file.ast || !/\.(?:use|addHook)\s*\(/.test(file.content) || !mayServe(file.content) || isTestFile(file.relativePath)) return false
-    try {
-      return readServerRoutes(file.ast.program, callerChecks(file, file.ast.program), true).guardsOthers
-    } catch {
-      return false // Nested too deep to walk
-    }
-  })
-
   // One scope per set of frameworks: the packages of a workspace share theirs
   const scopes = new Map<Set<string>, PackageScope>()
   const packageScopes = new Map<string, PackageScope>()
@@ -215,8 +211,9 @@ export async function buildProjectContext(
     tsconfigPaths,
     tsconfigs,
     bundlerAliases: readBundlerAliases(sources),
-    servesRoutes,
-    guardsRouters,
+    servesRoutes: [...declaredDependencies].some(isServerPackage),
+    // Read when a rule first asks: what a router's file doesn't show is where it's mounted
+    servers: readServers(sources, readModules(sources), { packageScopes }),
     hasAuthMiddleware,
     authMiddlewareExcludesApi,
     authMiddlewareExcludesPages,

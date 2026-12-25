@@ -1,7 +1,7 @@
 import type { Rule, Finding, FileContext, ProjectContext } from '../types.js'
 import { blankOut, isApiRoute, isScriptFile, isTestFile } from '../utils/patterns.js'
 import { blankNodes } from '../utils/ast.js'
-import { mayServe, readServerRoutes } from '../utils/server-routes.js'
+import { mayServe, serverRoutesOf } from '../utils/server-routes.js'
 
 const VALIDATION_PATTERNS = [
   // A schema's .parse(), but not parsers that validate nothing: JSON.parse(), Date.parse()...
@@ -25,7 +25,9 @@ const VALIDATION_PATTERNS = [
   /typeof\s+\b(body|data)\b/,
   // Hono's validator, Fastify's schemas, express-validator
   /\b\w*[vV]alidator\s*\(|\.valid\s*\(\s*['"]|\bvalidationResult\s*\(/,
-  /\bschema\s*:/,
+  /\bschema\s*:\s*\{\s*(?:body|querystring|params|headers|response|tags|summary|description|security|operationId)\b/,
+  // app.post('/users', { schema: createUserSchema }, handler)
+  /['"`]\s*,\s*\{\s*(?:\w+\s*:\s*[^{},]{1,80},\s*)?schema\b/,
 ]
 
 const BODY_ACCESS_PATTERNS = [
@@ -38,7 +40,7 @@ const BODY_ACCESS_PATTERNS = [
 function hasServerRoutes(file: FileContext, project: ProjectContext): boolean {
   if (!file.ast || isTestFile(file.relativePath) || isScriptFile(file.relativePath) || !mayServe(file.content)) return false
   try {
-    return readServerRoutes(file.ast.program, () => false, project.servesRoutes === true).routes.some(r => r.handler && r.method !== 'GET')
+    return serverRoutesOf(file, project).routes.some(r => r.handler && !r.elsewhere && r.method !== 'GET')
   } catch {
     return false // Nested too deep to walk
   }
@@ -50,7 +52,7 @@ export const inputValidationRule: Rule = {
   description: 'Detects API routes that access request body without validation',
   category: 'security',
   severity: 'warning',
-  fileExtensions: ['ts', 'tsx', 'js', 'jsx'],
+  fileExtensions: ['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs'],
 
   check(file: FileContext, project: ProjectContext): Finding[] {
     if (!isApiRoute(file.relativePath) && !hasServerRoutes(file, project)) return []
