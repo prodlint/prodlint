@@ -153,6 +153,7 @@ describe('code that is right', () => {
 describe("what the code doesn't settle is lowered, not dropped", () => {
   it.each<[string, string, string, Files]>([
     ['a table from a parameter', 'warning', 'sql-injection', db('export const f = (table) => db.query(`SELECT * FROM ${table}`)')],
+    ['a value its caller says is quoted', 'warning', 'sql-injection', db('export const f = (quotedName) => db.query(`SELECT * FROM t WHERE name = ${quotedName}`)')],
     ['a column looked up in a list', 'warning', 'sql-injection', db("const SORTS = ['a', 'b']\nexport function f(req) {\n  const { sort } = req.query\n  if (!SORTS.includes(sort)) return\n  return db.query(`SELECT * FROM t ORDER BY ${sort}`)\n}")],
     ['conditions that another function adds to', 'warning', 'sql-injection', db('export function f(filter) {\n  const where = []\n  addFilters(where, filter)\n  return db.query(`SELECT * FROM t WHERE ${where.join(" AND ")}`)\n}')],
     ['CSS from somewhere else, which can close its tag', 'warning', 'unsafe-html', page('export const P = ({ site }) => <style dangerouslySetInnerHTML={{ __html: site.customCss }} />')],

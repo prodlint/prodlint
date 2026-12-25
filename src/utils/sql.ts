@@ -28,7 +28,7 @@ const FORMATTER = /^(?:pg)?_?format$/i
 // A value that's been through one of those, by its name alone, and a list of question marks
 const ESCAPED_NAME = /^escaped(?![a-z])|Escaped$/
 // Only outside of quotes: '${quotedText}' has a second pair, so the name means something else
-const OUTSIDE_QUOTES = /^quoted(?![a-z])|Quoted$|placeholders?$|^(?:param|bind)(?:Marks|List|Slots)$|^questionMarks$/i
+const OUTSIDE_QUOTES = /^quoted(?![a-z])|Quoted$|[pP]laceholders?$|^(?:param|bind)(?:Marks|List|Slots)$|^questionMarks$/
 // Made here and not by who's asking: an id, a date
 const GENERATED = /^(?:toISOString|randomUUID|uuid|uuidv\d|nanoid|createId|cuid)$/
 // What gives back the text it's called on
