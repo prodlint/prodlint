@@ -2,7 +2,7 @@ import type { Rule, Finding, FileContext, ProjectContext } from '../types.js'
 import type { Node } from '@babel/types'
 import { walkAST } from '../utils/ast.js'
 import { isCommentLine, isTestFile, isApiRoute } from '../utils/patterns.js'
-import { mayServe, serverRoutesOf } from '../utils/server-routes.js'
+import { handlesRoutes } from '../utils/server-routes.js'
 
 const ERROR_LEAK_PATTERNS = [
   { pattern: /\b(?:error|err|e|ex|exception)\??\.stack\b/, msg: 'error.stack exposed — leaks internal file paths and code structure' },
@@ -38,16 +38,6 @@ function harmlessLines(file: FileContext): Set<number> {
   return lines
 }
 
-/** A file with an Express, Hono, Fastify or Koa route in it */
-function isServerFile(file: FileContext, project: ProjectContext): boolean {
-  if (!file.ast || !mayServe(file.content)) return false
-  try {
-    return serverRoutesOf(file, project).routes.some(r => r.handler && !r.elsewhere)
-  } catch {
-    return false // Nested too deep to walk
-  }
-}
-
 export const verboseErrorResponseRule: Rule = {
   id: 'verbose-error-response',
   name: 'Verbose Error Response',
@@ -58,7 +48,7 @@ export const verboseErrorResponseRule: Rule = {
 
   check(file: FileContext, project: ProjectContext): Finding[] {
     if (isTestFile(file.relativePath)) return []
-    if (!isApiRoute(file.relativePath) && !/['"]use server['"]/.test(file.content) && !isServerFile(file, project)) return []
+    if (!isApiRoute(file.relativePath) && !/['"]use server['"]/.test(file.content) && !handlesRoutes(file, project)) return []
 
     const findings: Finding[] = []
     let harmless: Set<number> | undefined

@@ -213,9 +213,11 @@ class Reader {
     if (list.type === 'ArrayExpression') return all(list.elements.filter((e): e is NonNullable<typeof e> => e !== null))
     if (list.type === 'Identifier') {
       const known = this.values.itemsOf(list)
-      if (known && (known.whole || known.items.length > 0)) return known.whole ? all(known.items) : worst('name', all(known.items))
+      if (known?.whole) return all(known.items)
+      // One that something else may add to: addFilters(where, filter)
+      if (known && (known.items.length > 0 || this.values.bindingOf(list)?.values.some(value => unwrapExpression(value.node).type === 'ArrayExpression'))) return worst('name', all(known.items))
       const set = this.values.bindingOf(list)?.values ?? []
-      if (set.length === 1 && !known?.whole) return this.readItems(set[0].node, at, depth + 1)
+      if (set.length === 1) return this.readItems(set[0].node, at, depth + 1)
       return OUTSIDE_QUOTES.test(list.name) ? 'name' : null
     }
     // q.where.join(' AND ')

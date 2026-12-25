@@ -210,12 +210,12 @@ prodlint avoids common false positives:
 
 - **AST parsing** — Babel-based analysis for 18 rules (imports, catch blocks, redirects, redirects in try/catch, SSRF, path traversal, JWT, HTML injection, hydration, transactions, env leaks, loops, SQL, route handlers, server actions, method calls, eval, client env vars) with regex fallback
 - **Reads what a value is** — a constant, a number, a placeholder or an escaped value in SQL or HTML isn't an injection; a table name from a variable is a warning, a value is critical
-- **Monorepo support** — npm/yarn/pnpm workspace dependencies resolved automatically. A file is judged by the frameworks of its own package, so an example app or a test fixture with its own `package.json` doesn't change the findings in the code next to it
+- **Monorepo support** — npm/yarn/pnpm workspace dependencies resolved automatically. A file is judged by the frameworks of its own package, so an ORM in an example app or a test fixture with its own `package.json` says nothing about the code next to it
 - **Framework awareness** — Prisma, Drizzle, Supabase, Knex, and Sequelize whitelists prevent false SQL injection flags
-- **Server frameworks** — routes of Express, Hono, Fastify and Koa apps are read with the checks in front of them, `app.use()` included. When another file puts a check in front of its routers, an open route is info
+- **Server frameworks** — routes of Express, Hono, Fastify and Koa apps are read with the checks in front of them, `app.use()` included. Middleware, helpers and controllers in other files of the project are read for what they do, and a router is judged by where it's mounted
 - **Middleware detection** — Clerk, NextAuth, Supabase middleware (`middleware.ts`, or `proxy.ts` on Next.js 16) detected, matcher included — auth findings it covers drop to info
 - **Block comment awareness** — patterns inside `/* */` are ignored
-- **Path alias support** — `@/`, `~/`, aliases in a Vite, webpack or Babel config, tsconfig `paths` and imports under a tsconfig `baseUrl` (`src/settings`) aren't flagged as hallucinated imports; each file goes by the `tsconfig.json` or `jsconfig.json` nearest above it
+- **Path alias support** — `@/`, `~/`, aliases in a Vite, webpack or `babel.config.js` file, tsconfig `paths` and imports under a tsconfig `baseUrl` (`src/settings`) aren't flagged as hallucinated imports; each file goes by the `tsconfig.json` or `jsconfig.json` nearest above it
 - **Route exemptions** — auth, webhook, health, and cron routes are skipped where a check wouldn't make sense
 - **Test and script awareness** — most rules skip test files, and a missing package in a test or script is a warning, not critical
 - **Fix suggestions** — every finding comes with a `fix` hint

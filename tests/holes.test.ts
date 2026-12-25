@@ -38,12 +38,18 @@ describe('a hole that something about it once hid', () => {
     ['a search in double quotes', 'sql-injection', db('export const f = (q) => db.query(`SELECT * FROM posts WHERE title LIKE "%${q}%"`)')],
     ['a column out of the body', 'sql-injection', db('export async function f(req) {\n  const body = await req.json()\n  return db.query(`SELECT * FROM t ORDER BY ${body.sort}`)\n}')],
     ['a base query in capitals', 'sql-injection', db("const BASE_SELECT = 'SELECT * FROM users'\nexport const f = (name) => db.query(BASE_SELECT + \" WHERE name = '\" + name + \"'\")")],
+    ['a regex that only finds the first quote', 'sql-injection', db("export const f = (name) => db.query(`SELECT * FROM users WHERE name = '${name.replace(/'/, \"''\")}'`)")],
+    ['a helper that looks and lets it through', 'sql-injection', db("function safe(name) {\n  if (!/^\\w+$/.test(name)) console.warn(name)\n  return name\n}\nexport const f = (name) => db.query(`SELECT * FROM users WHERE name = '${safe(name)}'`)")],
+    ['a text called quotedText, in quotes', 'sql-injection', db("export const f = (quotedText) => db.query(`UPDATE posts SET body = '${quotedText}'`)")],
+    ['a list filled with the value', 'sql-injection', db("export const f = (id) => db.query(`SELECT * FROM t WHERE id IN (${Array(3).fill(id).join(',')})`)")],
     // HTML
     ['unescape(), which has escape in it', 'unsafe-html', page('export const P = ({ body }) => <div dangerouslySetInnerHTML={{ __html: _.unescape(body) }} />')],
     ['a template filled in by a callback', 'unsafe-html', page("const T = '<p>{{name}}</p>'\nexport const show = (el, data) => { el.innerHTML = T.replace(/{{(\\w+)}}/g, (_, key) => data[key]) }")],
     ['a prop called svgContent', 'unsafe-html', page('export const P = ({ svgContent }) => <div dangerouslySetInnerHTML={{ __html: svgContent }} />')],
     ['a highlighter that marks the text as it is', 'unsafe-html', page("const highlightMatch = (t, q) => t.replace(q, '<mark>$&</mark>')\nexport const P = ({ t, q }) => <p dangerouslySetInnerHTML={{ __html: highlightMatch(t, q) }} />")],
     ["a user's name in a script", 'unsafe-html', page('export const P = ({ user }) => <script dangerouslySetInnerHTML={{ __html: `window.name = "${user.name}"` }} />')],
+    ['a list of names put in tags', 'unsafe-html', page("export const show = (el, names) => { el.innerHTML = names.map(n => '<b>' + n + '</b>').join('') }")],
+    ['a counter that anyone can set', 'unsafe-html', page('let count = 0\nexport const set = (el, n) => { count = n; el.innerHTML = `${count}` }\nset(root, 0)')],
     // Secrets
     ['a password with a * in it', 'secrets', db("export const url = 'postgresql://admin:Tr0ub4dor*3x@prod.abcd1234.us-east-1.rds.amazonaws.com:5432/app'")],
     ['an easy password on a hosted database', 'secrets', db("export const url = 'mongodb+srv://admin:admin@cluster0.ab1cd.mongodb.net/app'")],
@@ -71,6 +77,17 @@ describe('a hole that something about it once hid', () => {
     ["a database on this machine, which isn't the server", 'auth-checks', server(`${EX}const conn = mysql.createConnection({ host: 'localhost' })\napp.delete('/users/:id', ${DELETES})\napp.listen(3000)`)],
     ['a router that one file mounts with no check', 'auth-checks', server(`${EX}app.use('/a', requireAuth, require('./routes/users'))\napp.use('/b', require('./routes/users'))\napp.listen(3000)`, { 'routes/users.js': `const router = require('express').Router()\nrouter.delete('/:id', ${DELETES})\nmodule.exports = router` })],
     ["a handler in another file's controller", 'auth-checks', server(`${EX}const users = require('./users')\napp.delete('/users/:id', users.remove)\napp.listen(3000)`, { 'users.js': `exports.remove = ${DELETES}` })],
+    ['a router that the first of two files mounts with no check', 'auth-checks', server(`${EX}app.use('/b', require('./routes/users'))\napp.use('/a', requireAuth, require('./routes/users'))\napp.listen(3000)`, { 'routes/users.js': `const router = require('express').Router()\nrouter.delete('/:id', ${DELETES})\nmodule.exports = router` })],
+    ["a check on the file's other app", 'auth-checks', server(`${EX}const admin = express()\nadmin.use(requireAuth)\napp.delete('/users/:id', ${DELETES})\napp.listen(3000)`)],
+    ["a router called auth in front of everything", 'auth-checks', server(`${EX}const auth = require('./routes/auth')\napp.use(auth)\napp.delete('/users/:id', ${DELETES})\napp.listen(3000)`, { 'routes/auth.js': "const router = require('express').Router()\nrouter.post('/login', (req, res) => res.end())\nmodule.exports = router" })],
+    ['a check that another router has for itself', 'auth-checks', server(`${EX}for (const f of fs.readdirSync('./routes')) app.use(require('./routes/' + f))\napp.listen(3000)`, { 'routes/a.js': "const router = require('express').Router()\nrouter.use(requireAuth)\nmodule.exports = router", 'routes/b.js': `const router = require('express').Router()\nrouter.delete('/:id', ${DELETES})\nmodule.exports = router` })],
+    ['a function that checks some routes of the app', 'auth-checks', server(`${EX}const routes = (app) => { app.get('/me', requireAuth, me) }\napp.use(routes)\napp.delete('/users/:id', ${DELETES})\napp.listen(3000)`)],
+    ['a password out of the body, kept', 'auth-checks', server(`${EX}app.put('/users/:id', async (req, res) => { await db.user.update({ where: { id: req.params.id }, data: { password: await bcrypt.hash(req.body.password, 10) } }); res.end() })\napp.listen(3000)`)],
+    ['a user the handler sets itself', 'auth-checks', server(`${EX}app.delete('/users/:id', async (req, res) => { req.user = await load(req.body.id); await db.user.delete(1); res.end() })\napp.listen(3000)`)],
+    ['the last of a long chain', 'auth-checks', { 'package.json': '{ "dependencies": { "hono": "4.0.0" } }', 'src/index.ts': "import { Hono } from 'hono'\nexport default new Hono()\n  .get('/a', a)\n  .get('/b', b)\n  .get('/c', c)\n  .get('/d', d)\n  .post('/notes', async (c) => { await db.note.insert(await c.req.json()); return c.body(null) })" }],
+    ["restify's del()", 'auth-checks', server(`const restify = require('restify')\nconst server = restify.createServer()\nserver.del('/users/:id', ${DELETES})\nserver.listen(3000)`, {}, '{ "dependencies": { "restify": "11.0.0" } }')],
+    // Imports by a name that only another file's object has
+    ['an alias in a file that is no config', 'hallucinated-imports', { 'package.json': NEXT, 'lib/a.ts': "import x from 'lodahs'\nexport const options = { resolve: { alias: { lodahs: './src' } } }\nexport default x" }],
     ['an app in an .mjs file', 'auth-checks', { 'package.json': EXPRESS, 'server.mjs': `import express from 'express'\nconst app = express()\napp.delete('/users/:id', ${DELETES})\napp.listen(3000)` }],
   ])('%s', async (_, rule, files) => {
     expect(await worst(rule, files)).toBe('critical')
@@ -92,6 +109,7 @@ describe('code that is right', () => {
     ['conditions with placeholders', 'sql-injection', db("export function f(name, params) {\n  const where = ['a = 1']\n  if (name) where.push(`name = $${params.length}`)\n  return db.query(`SELECT * FROM users WHERE ${where.join(' AND ')}`, params)\n}")],
     ['a page counted up', 'sql-injection', db('export function f() {\n  let page = 0\n  page = page + 1\n  return db.query(`SELECT * FROM users LIMIT 10 OFFSET ${page * 10}`)\n}')],
     ['a value that is made here', 'sql-injection', db("export const f = () => db.query(`UPDATE t SET at = '${new Date().toISOString()}'`)")],
+    ['a table through six names', 'sql-injection', db("const a = 'users'\nconst b = a\nconst c = b\nconst d = c\nconst e = d\nconst f = e\nexport const g = () => db.query(`SELECT * FROM ${f} WHERE active = true`)")],
     // HTML and secrets
     ['a number handed from function to function', 'unsafe-html', page('export function counter(el) {\n  let n = 0\n  const set = (count) => { n = count; el.innerHTML = `count is ${n}` }\n  el.onclick = () => set(n + 1)\n  set(0)\n}')],
     ['a helper that writes &lt;', 'unsafe-html', page("const esc = (s) => s.replace(/</g, '&lt;')\nexport const show = (el, name) => { el.innerHTML = `<p>${esc(name)}</p>` }")],
@@ -110,6 +128,7 @@ describe('code that is right', () => {
     ["Hono's jwt() in a function of its own", 'auth-checks', { 'package.json': HONO, 'src/index.ts': "import { Hono } from 'hono'\nimport { jwt } from 'hono/jwt'\nconst app = new Hono()\napp.use('/api/*', (c, next) => jwt({ secret: c.env.S })(c, next))\napp.delete('/api/users/:id', async (c) => { await db.user.delete(c.req.param('id')); return c.body(null) })\nexport default app" }],
     ["app.all('/api/*', requireAuth)", 'auth-checks', server(`${EX}app.all('/api/*', requireAuth)\napp.delete('/api/users/:id', ${DELETES})\napp.listen(3000)`)],
     ['route().all(requireAuth)', 'auth-checks', server(`${EX}app.route('/users/:id').all(requireAuth).delete(${DELETES})\napp.listen(3000)`)],
+    ["Hono's use() in a chain", 'auth-checks', { 'package.json': HONO, 'src/index.ts': "import { Hono } from 'hono'\nexport default new Hono()\n  .use(requireAuth)\n  .post('/notes', async (c) => { await db.note.insert(await c.req.json()); return c.body(null) })" }],
     // Checks by what they do
     ...['protectRoute', 'fetchuser', 'userExtractor', 'verify', 'admin', 'secured'].map((name): [string, string, Files] =>
       [`middleware of another file, called ${name}`, 'auth-checks', server(`${EX}const { ${name} } = require('./mw')\napp.delete('/users/:id', ${name}, ${DELETES})\napp.listen(3000)`, { 'mw.js': TOKEN.replace('NAME', name) })]),
@@ -135,9 +154,11 @@ describe("what the code doesn't settle is lowered, not dropped", () => {
   it.each<[string, string, string, Files]>([
     ['a table from a parameter', 'warning', 'sql-injection', db('export const f = (table) => db.query(`SELECT * FROM ${table}`)')],
     ['a column looked up in a list', 'warning', 'sql-injection', db("const SORTS = ['a', 'b']\nexport function f(req) {\n  const { sort } = req.query\n  if (!SORTS.includes(sort)) return\n  return db.query(`SELECT * FROM t ORDER BY ${sort}`)\n}")],
+    ['conditions that another function adds to', 'warning', 'sql-injection', db('export function f(filter) {\n  const where = []\n  addFilters(where, filter)\n  return db.query(`SELECT * FROM t WHERE ${where.join(" AND ")}`)\n}')],
     ['CSS from somewhere else, which can close its tag', 'warning', 'unsafe-html', page('export const P = ({ site }) => <style dangerouslySetInnerHTML={{ __html: site.customCss }} />')],
     ['a diagram, by the library that draws it', 'warning', 'unsafe-html', page("import mermaid from 'mermaid'\nexport const P = ({ svg }) => <div dangerouslySetInnerHTML={{ __html: svg }} />")],
     ['a token that is read and never compared', 'warning', 'auth-checks', route('files', "export async function DELETE(req) { const token = new URL(req.url).searchParams.get('token'); await db.file.delete({ where: { token } }); return Response.json({}) }")],
+    ['a token that only has to be there', 'warning', 'auth-checks', route('files', "export async function DELETE(req) { const token = new URL(req.url).searchParams.get('token'); if (token === null) return Response.error(); await db.file.delete({ where: { token } }); return Response.json({}) }")],
     ['middleware out of sight', 'info', 'auth-checks', server(`${EX}app.delete('/users/:id', deps.gate, ${DELETES})\napp.listen(3000)`)],
     ["a library's router, which its user mounts", 'info', 'auth-checks', { 'package.json': EXPRESS, 'index.js': `const router = require('express').Router()\nrouter.delete('/:id', ${DELETES})\nmodule.exports = router` }],
     ['one of two form fields checked', 'warning', 'next-server-action-validation', { 'package.json': NEXT, 'app/actions.ts': "'use server'\nexport async function a(formData) { const n = formData.get('n'); if (typeof n !== 'string') return; await save(n, formData.get('m')) }" }],
@@ -145,4 +166,15 @@ describe("what the code doesn't settle is lowered, not dropped", () => {
   ])('%s', async (_, severity, rule, files) => {
     expect(await worst(rule, files)).toBe(severity)
   })
+})
+
+it('names the first of the open routes of a chain', async () => {
+  const { findings } = await scanFiles({ 'package.json': HONO, 'src/index.ts': "import { Hono } from 'hono'\nexport default new Hono()\n  .post('/a', async (c) => { await db.a.insert(1) })\n  .post('/b', async (c) => { await db.b.insert(1) })" })
+  expect(findings.filter(f => f.ruleId === 'auth-checks').map(f => [f.line, f.message])).toEqual([[3, 'POST /a has no authentication check, nor does 1 other route in this file']])
+})
+
+it('knows an alias of a list', async () => {
+  const vite = (find: string) => ({ 'package.json': '{ "dependencies": { "react": "19.0.0" } }', 'vite.config.ts': `export default { resolve: { alias: [{ find: '${find}', replacement: './src' }] } }`, 'src/a.ts': "import x from 'ui/button'\nexport default x" })
+  expect(await worst('hallucinated-imports', vite('ui'))).toBe('none')
+  expect(await worst('hallucinated-imports', vite('other'))).toBe('critical')
 })

@@ -12,9 +12,8 @@ const GIVES_NUMBER = /^(?:Number|parseInt|parseFloat|BigInt)$/
 const NUMBER_METHOD = /^(?:getTime|now|indexOf|findIndex|toFixed|parseInt|parseFloat)$/
 const ARITHMETIC = new Set(['-', '*', '/', '%', '**', '|', '&', '^', '<<', '>>', '>>>'])
 const CONSTANT_NAME = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/
-// Reads an array or an object without changing it. Anything else done with one may: push(), a call
-// it's handed to, another name for it
-const ONLY_READS = /^(?:length|join|map|flatMap|forEach|filter|find|findIndex|includes|indexOf|some|every|slice|concat|at|entries|keys|values|reduce|toString)$/
+// Changes the array it's called on
+const CHANGES = /^(?:push|unshift|splice|pop|shift|fill|copyWithin|sort|reverse)$/
 const READS_ARGUMENT = /^(?:entries|keys|values|freeze|from|isArray|stringify)$/
 // Puts something in an array, a Map or a Set
 const ADDS = /^(?:push|unshift|splice|fill|copyWithin|set|add)$/
@@ -576,7 +575,7 @@ function readsOnly(node: Node, parent: Node): boolean {
     case 'VariableDeclarator': return parent.id === node
     case 'MemberExpression': case 'OptionalMemberExpression':
       if (parent.object !== node) return true
-      return parent.computed || (parent.property.type === 'Identifier' && (ONLY_READS.test(parent.property.name) || !/^(?:push|unshift|splice|pop|shift|fill|copyWithin|sort|reverse)$/.test(parent.property.name)))
+      return parent.computed || (parent.property.type === 'Identifier' && !CHANGES.test(parent.property.name))
     case 'CallExpression': return READS_ARGUMENT.test(calledName(parent))
     case 'ForOfStatement': case 'SpreadElement': case 'TemplateLiteral': case 'TSTypeQuery': return true
     case 'ObjectProperty': return parent.key === node && !parent.computed && !parent.shorthand

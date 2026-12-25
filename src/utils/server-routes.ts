@@ -503,6 +503,10 @@ export function serverRoutesOf(file: FileContext, project: ProjectContext): { ro
   return read
 }
 
+/** Whether an Express, Hono, Fastify or Koa app's route is handled in a file, and not only added there */
+export const handlesRoutes = (file: FileContext, project: ProjectContext, which: (route: ServerRoute) => boolean = () => true): boolean =>
+  serverRoutesOf(file, project).routes.some(route => route.handler !== null && !route.elsewhere && which(route))
+
 // Several rules ask
 const routesByFile = new WeakMap<FileContext, { project: ProjectContext; read: ReturnType<typeof readRoutesOf> }>()
 
