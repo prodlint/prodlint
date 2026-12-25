@@ -206,6 +206,14 @@ describe('MCP server over stdio (dist/mcp.js)', () => {
     expect(textOf(res)).toContain('`sql-injection`')
   })
 
+  it("says where each finding's rule is explained", async () => {
+    const res = await client.callTool('scan', { path: project })
+    const { findings } = scanOutput(res) as unknown as { findings: { ruleId: string; url: string }[] }
+    expect(findings.length).toBeGreaterThan(0)
+    for (const f of findings) expect(f.url).toBe(`https://prodlint.com/rules/${f.ruleId}`)
+    expect(textOf(res)).toContain('https://prodlint.com/rules/<rule>.md')
+  })
+
   it('returns structured findings, most severe first', async () => {
     const out = scanOutput(await client.callTool('scan', { path: project }))
     expect(out.score).toBeGreaterThanOrEqual(0)

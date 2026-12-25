@@ -113,7 +113,8 @@ Node.js 18 or later.
       "message": "Hardcoded Stripe secret key detected",
       "severity": "critical",              // critical | warning | info
       "category": "security",              // security | reliability | performance | ai-quality
-      "fix": "Move the secret to an environment variable and access via process.env.SECRET_NAME"
+      "fix": "Move the secret to an environment variable and access via process.env.SECRET_NAME",
+      "url": "https://prodlint.com/rules/secrets"   // why it matters, an example and the fix
     }
     // one object per finding
   ],
@@ -126,7 +127,7 @@ Node.js 18 or later.
 }
 ```
 
-`fix` is there on every finding today, but treat it as optional.
+`fix` is there on every finding today, but treat it as optional. `url` with `.md` added is the same page as Markdown.
 
 ## 52 Rules across 4 Categories
 

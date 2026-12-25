@@ -1,5 +1,6 @@
 import { walkFiles, readFileContext, buildProjectContext } from './utils/file-walker.js'
 import { isLineSuppressed } from './utils/patterns.js'
+import { ruleUrl } from './utils/rule-url.js'
 import { getVersion } from './utils/version.js'
 import { limitEach, withLimit } from './utils/work.js'
 import { calculateScores, summarizeFindings } from './scorer.js'
@@ -94,6 +95,8 @@ export async function scan(options: ScanOptions): Promise<ScanResult> {
       }
     }
   }
+
+  for (const finding of findings) finding.url = ruleUrl(finding.ruleId)
 
   const { overallScore, categoryScores } = calculateScores(findings)
   const summary = summarizeFindings(findings)

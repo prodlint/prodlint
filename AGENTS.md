@@ -29,7 +29,7 @@ Exit codes: 0 = no critical findings, 1 = critical findings exist, 2 = the scan 
 
 ### Reading `--json`
 
-One object: `version`, `scannedPath`, `filesScanned`, `scanDurationMs`, `overallScore` (0-100), `categoryScores` (`category`, `score`, `findingCount` for each of the four), `summary` (`critical`, `warning`, `info` counts) and `findings`. Each finding has `ruleId`, `file` (relative, forward slashes), `line` and `column` (both 1-based), `severity`, `category`, `message` and usually `fix`.
+One object: `version`, `scannedPath`, `filesScanned`, `scanDurationMs`, `overallScore` (0-100), `categoryScores` (`category`, `score`, `findingCount` for each of the four), `summary` (`critical`, `warning`, `info` counts) and `findings`. Each finding has `ruleId`, `file` (relative, forward slashes), `line` and `column` (both 1-based), `severity`, `category`, `message`, `url` and usually `fix`. `url` is the rule's page: why it matters, code it flags and the same code fixed. Read `<url>.md` for Markdown before you fix one.
 
 ## MCP Server
 
@@ -61,7 +61,7 @@ A score can stay high with critical findings in it, because each rule's deductio
 
 ## Fixing Findings
 
-Every finding includes a `fix` hint. Common patterns:
+Every finding includes a `fix` hint, and `https://prodlint.com/rules/<ruleId>.md` has an example with its fix. Common patterns:
 
 | Finding | Fix |
 |---------|-----|
@@ -149,7 +149,7 @@ import { scan } from 'prodlint'
 
 const result = await scan({ path: './my-project' })
 // result.overallScore: number (0-100)
-// result.findings: Finding[] (file, line, ruleId, severity, message, fix)
+// result.findings: Finding[] (file, line, ruleId, severity, message, fix, url)
 // result.categoryScores: { category, score, findingCount }[]
 ```
 

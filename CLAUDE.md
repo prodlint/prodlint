@@ -184,6 +184,7 @@ purpose, to keep it clear of the rule that changes most.
 ### Finding Interface (v0.5.0)
 
 `Finding` has an optional `fix?: string` field for actionable remediation hints. All 52 rules include fix suggestions (v0.9.1).
+`scan()` sets `url` on every finding (`ruleUrl()`): the rule's page on prodlint.com, so a new rule needs its page there before a release. The website's `npm run verify` checks that there's one for each.
 
 ### CLI Flags
 

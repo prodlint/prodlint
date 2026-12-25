@@ -7,6 +7,7 @@ import { scan } from './scanner.js'
 import { getVersion } from './utils/version.js'
 import { printable } from './utils/printable.js'
 import { isInside } from './utils/project-files.js'
+import { ruleUrl } from './utils/rule-url.js'
 import { runWebScan, normalizeUrl, isPrivateHost, resolvesToPrivateAddress } from './web-scanner/index.js'
 import type { Finding, Severity } from './types.js'
 
@@ -71,6 +72,7 @@ server.registerTool(
         column: z.number(),
         message: z.string(),
         fix: z.string().optional(),
+        url: z.string().optional().describe('The rule\'s page, with an example it flags and the same code fixed. Add .md for Markdown'),
       })).describe('Matching findings, most severe first'),
     },
     annotations: { readOnlyHint: true, openWorldHint: false },
@@ -139,6 +141,7 @@ server.registerTool(
       if (omitted > 0) {
         summary.push(`- ...and ${omitted} more. Raise maxFindings, or narrow with minSeverity or categories.`)
       }
+      summary.push('', `An example of each rule, and the same code fixed: ${ruleUrl('<rule>')}.md`)
     } else if (result.findings.length > 0) {
       summary.push('', 'No findings match the minSeverity and categories filters.')
     }
@@ -164,6 +167,7 @@ server.registerTool(
           column: f.column,
           message: f.message,
           fix: f.fix,
+          url: f.url,
         })),
       },
     }
