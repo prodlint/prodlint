@@ -43,6 +43,8 @@ const AUTH_PACKAGE = /(?:^|[-_/@])(?:auth\w*|jwt|oauth2?|oidc|openid\w*|passport
 const RANK = { nothing: 0, attaches: 1, checks: 2 } as const
 // The longest path a check's prefix is looked for in, by its segments
 const MAX_SEGMENTS = 30
+// How many routers deep a router is mounted
+const MAX_MOUNTS = 8
 const strongest = (a: Guard, b: Guard): Guard => (RANK[a] >= RANK[b] ? a : b)
 
 const isFunction = (node: Node) =>
@@ -61,17 +63,17 @@ export function mayServe(content: string): boolean {
 export interface Servers {
   modules: Modules
   /**
-   * The check in front of a file's routers where they're mounted: app.use('/api', requireUser,
+   * The check in front of a file's route where its router is mounted: app.use('/api', requireUser,
    * usersRouter). `nothing` when the file that mounts it shows there's none, undefined when no
    * file is seen to mount it
    */
-  guardOver(relativePath: string): Guard | undefined
+  guardOver(relativePath: string, route: string): Guard | undefined
   /** Whether a file of the same package puts a check in front of every route of its app */
   hasGuard(relativePath: string): boolean
 }
 
 export function readServers(sources: FileContext[], modules: Modules, project: Pick<ProjectContext, 'packageScopes'>): Servers {
-  let mounts: Map<string, { from: string; guard: Guard }[]> | undefined
+  let mounts: Map<string, { from: string; guard: Mount['guard'] }[]> | undefined
   const guarded = new Set<string>()
 
   const readAll = () => {
@@ -93,22 +95,25 @@ export function readServers(sources: FileContext[], modules: Modules, project: P
     }
   }
 
-  const known = new Map<string, Guard | undefined>()
-  const guardOver = (path: string, depth = 0): Guard | undefined => {
+  // `left` ends files that mount each other, and a router mounted in hundreds of places
+  const guardOver = (path: string, route: string, left: { steps: number }, depth = 0): Guard | undefined => {
     if (!mounts) readAll()
-    if (known.has(path)) return known.get(path)
     const places = mounts!.get(path)
-    if (!places || depth > 20) return undefined
-    known.set(path, undefined) // Until it's read: files that mount each other
-    // One place with no check in front leaves it open
-    const guards = places.map(({ from, guard }) => strongest(guard, guardOver(from, depth + 1) ?? 'nothing'))
-    const weakest = guards.reduce((a, b) => (RANK[a] <= RANK[b] ? a : b))
-    known.set(path, weakest)
+    if (!places || depth > MAX_MOUNTS) return undefined
+    let weakest: Guard = 'checks'
+    for (const place of places) {
+      if (--left.steps < 0) return 'nothing'
+      const { guard, path: full } = place.guard(route)
+      const all = guard === 'checks' ? guard : strongest(guard, guardOver(place.from, full, left, depth + 1) ?? 'nothing')
+      // One place with no check in front leaves it open
+      if (RANK[all] < RANK[weakest]) weakest = all
+      if (weakest === 'nothing') break
+    }
     return weakest
   }
   return {
     modules,
-    guardOver: path => guardOver(path),
+    guardOver: (path, route) => guardOver(path, route, { steps: 500 }),
     hasGuard(path) {
       if (!mounts) readAll()
       return guarded.has(packageFolderOf(project, path))
@@ -116,10 +121,16 @@ export function readServers(sources: FileContext[], modules: Modules, project: P
   }
 }
 
+/** Another file's router, and what's in front of a route of it here, with the path the route has from here */
+interface Mount {
+  file: FileContext
+  guard(route: string): { guard: Guard; path: string }
+}
+
 interface ServerFile {
   routes: ServerRoute[]
-  /** The files whose routers this one mounts, and the check in front of each */
-  mounts: { file: FileContext; guard: Guard }[]
+  /** The files whose routers this one mounts */
+  mounts: Mount[]
   /** Whether it puts a check in front of every route of an app: app.use(requireUser) */
   guardsAll: boolean
   /** Whether it makes the app itself, so that nothing outside of it can be in front of its routes */
@@ -410,47 +421,64 @@ export function readServerRoutes(file: FileContext, asks: Asks, served: boolean,
     found.push({ at, app, route: { method: name === 'del' ? 'DELETE' : name.toUpperCase(), path, line, handler: handler?.code ?? null, elsewhere: handler?.elsewhere, guard, middleware } })
   })
 
-  // A check covers what's added to the same app after it, under its path. One lookup for each part
-  // of a route's path, however many checks there are
-  const routes: ServerRoute[] = []
-  const added: { app: Binding | Node; route: ServerRoute }[] = []
-  const mountedIn = new Map<Binding | Node, Guard>()
-  const mounts: ServerFile['mounts'] = []
-  let guardsAll = false
-  found.sort((a, b) => a.at - b.at)
-  const inFront = new Map<Binding | Node, Map<string, Guard>>()
+  // A check covers what's added to the same app after it, under its path. For each path of an app,
+  // where its first check is: a route looks its own path up part by part, however many checks there are
+  const inFront = new Map<Binding | Node, Map<string, { checks: number; attaches: number }>>()
   const plain = (path: string) => path.replace(/:\w+/g, ':').replace(/\/?\*?$/, '')
-  const over = (app: Binding | Node, path: string): Guard => {
+  const over = (app: Binding | Node, path: string, at: number): Guard => {
     const checks = inFront.get(app)
     if (!checks) return 'nothing'
-    let guard = checks.get('') ?? 'nothing'
-    let at = 0
+    let guard: Guard = 'nothing'
+    const look = (prefix: string) => {
+      const first = checks.get(prefix)
+      if (first) guard = strongest(guard, first.checks < at ? 'checks' : first.attaches < at ? 'attaches' : 'nothing')
+    }
+    look('')
     const full = plain(path)
-    for (let i = 0; i < MAX_SEGMENTS && at !== -1; i++) {
-      at = full.indexOf('/', at + 1)
-      guard = strongest(guard, checks.get(at === -1 ? full : full.slice(0, at)) ?? 'nothing')
+    for (let i = 0, end = 0; i < MAX_SEGMENTS && end !== -1; i++) {
+      end = full.indexOf('/', end + 1)
+      look(end === -1 ? full : full.slice(0, end))
     }
     return guard
   }
-  for (const { app, use, route } of found) {
-    if ('type' in app && app.type === 'CallExpression' && !/^(?:Router|router)$/.test(calledName(app))) makesApp = true
-    if (use) {
-      const under = plain(use.prefix)
-      const guard = strongest(use.guard, over(app, use.prefix))
-      for (const file of use.mounted) mounts.push({ file, guard })
-      // One place with no check in front of it leaves a router open
-      for (const router of use.routers ?? []) {
-        const before = mountedIn.get(router)
-        mountedIn.set(router, before === undefined || RANK[guard] < RANK[before] ? guard : before)
-      }
-      if (use.guard === 'nothing') continue
-      if (!inFront.has(app)) inFront.set(app, new Map())
-      const checks = inFront.get(app)!
-      checks.set(under, strongest(checks.get(under) ?? 'nothing', use.guard))
-      if (use.guard === 'checks' && (under === '' || /^\/(?:api|v\d+)(?:\/v\d+)?$/.test(under))) guardsAll = true
-    } else if (route) added.push({ app, route: { ...route, guard: strongest(route.guard, over(app, route.path)) } })
+  // Where each router of this file is mounted: app.use('/api', requireUser, router.routes())
+  const mountedIn = new Map<Binding | Node, { app: Binding | Node; prefix: string; guard: Guard; at: number }[]>()
+  const under = (prefix: string, path: string) => prefix.replace(/\/?\*?$/, '') + (path === '/' && prefix ? '' : path)
+  const guardAt = (app: Binding | Node, path: string, at: number, depth = 0): Guard => {
+    const guard = over(app, path, at)
+    const places = mountedIn.get(app)
+    if (guard === 'checks' || !places || depth > MAX_MOUNTS) return guard
+    // One place with no check in front of it leaves a router open
+    const weakest = places.slice(0, 20).map(place => strongest(place.guard, guardAt(place.app, under(place.prefix, path), place.at, depth + 1)))
+      .reduce((a, b) => (RANK[a] <= RANK[b] ? a : b))
+    return strongest(guard, weakest)
   }
-  for (const { app, route } of added) routes.push({ ...route, guard: strongest(route.guard, mountedIn.get(app) ?? 'nothing') })
+
+  const mounts: Mount[] = []
+  let guardsAll = false
+  found.sort((a, b) => a.at - b.at)
+  for (const { app, use, at } of found) {
+    // Not a router's: its checks are for its own routes
+    const isRouter = 'type' in app && /^(?:Router|router|KoaRouter|AutoRouter|IttyRouter)$/.test(app.type === 'NewExpression' && app.callee.type === 'Identifier' ? app.callee.name : calledName(app))
+    if ('type' in app && !isRouter) makesApp = true
+    if (!use) continue
+    for (const file of use.mounted) mounts.push({ file, guard: path => ({ guard: strongest(use.guard, guardAt(app, under(use.prefix, path), at)), path: under(use.prefix, path) }) })
+    for (const router of use.routers ?? []) {
+      const places = mountedIn.get(router)
+      const place = { app, prefix: use.prefix, guard: use.guard, at }
+      if (places) places.push(place)
+      else mountedIn.set(router, [place])
+    }
+    if (use.guard === 'nothing') continue
+    const prefix = plain(use.prefix)
+    if (!inFront.has(app)) inFront.set(app, new Map())
+    const checks = inFront.get(app)!
+    const first = checks.get(prefix) ?? { checks: Infinity, attaches: Infinity }
+    first[use.guard] = Math.min(first[use.guard], at)
+    checks.set(prefix, first)
+    if (use.guard === 'checks' && !isRouter && (prefix === '' || /^\/(?:api|v\d+)(?:\/v\d+)?$/.test(prefix))) guardsAll = true
+  }
+  const routes = found.flatMap(({ app, route, at }) => (route ? [{ ...route, guard: route.guard === 'checks' ? route.guard : strongest(route.guard, guardAt(app, route.path, at)) }] : []))
   return { routes, mounts, guardsAll, makesApp }
 }
 
@@ -473,9 +501,11 @@ function readRoutesOf(file: FileContext, project: ProjectContext): { routes: Ser
   if (!file.ast || !mayServe(file.content)) return { routes: [], maybeGuarded: false }
   const { servers } = project
   const { routes, makesApp } = readServerRoutes(file, asksOf(file, servers?.modules), project.servesRoutes === true, servers?.modules)
-  const over = servers?.guardOver(file.relativePath)
-  return {
-    routes: over && over !== 'nothing' ? routes.map(route => ({ ...route, guard: strongest(route.guard, over) })) : routes,
-    maybeGuarded: over === undefined && !makesApp && servers?.hasGuard(file.relativePath) === true,
-  }
+  let mounted = false
+  const guarded = routes.map((route) => {
+    const over = servers?.guardOver(file.relativePath, route.path)
+    mounted ||= over !== undefined
+    return over && over !== 'nothing' ? { ...route, guard: strongest(route.guard, over) } : route
+  })
+  return { routes: guarded, maybeGuarded: !mounted && !makesApp && servers?.hasGuard(file.relativePath) === true }
 }

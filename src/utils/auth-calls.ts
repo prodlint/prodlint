@@ -39,7 +39,7 @@ export const AUTH_PATTERNS = [
 
 /**
  * Whether code asks who's calling. `likely`: it turns someone away with a 401, by a check this can't
- * read. `maybe`: only a name or a 403 says so. A finding is lowered for those, and not dropped
+ * read. `maybe`: only a name or a word says so. A finding is lowered for those, and not dropped
  */
 export type Answer = 'yes' | 'likely' | 'maybe' | 'no'
 
@@ -71,6 +71,7 @@ const COMPARES = /verif|compar|equal|valid|decode|check|match/i
 const CALLER = /^(?:user|auth|session|userId|currentUser|account|jwtPayload|signedCookies|principal|decoded|uid)$/
 const CARRIES_CALLER = /^(?:(?:req|request|ctx|c|context|event|res)(?:\.(?:state|locals|var|raw))?|locals|Astro\.locals)$/
 const UNAUTHORIZED = /^(?:un-?authori[sz]ed|unauthenticated|not (?:logged|signed) in|(?:log|sign) in (?:first|required)|(?:login|authentication) required)\b/i
+const FORBIDDEN = /^forbidden\b|\baccess denied\b|\bnot (?:allowed|authori[sz]ed|permitted) to\b|\bpermission/i
 // How many functions deep, each calling the next, a check is followed
 const MAX_CALLS = 40
 
@@ -105,14 +106,14 @@ function saysChecked(node: Node, values: Values): Answer {
   if (!looksUp && !looksAt && !saysAuth(name)) return 'no'
   const kinds = args.map(argument => kindOfArgument(argument, values))
   const fromCaller = kinds.every(kind => kind === 'caller')
-  if (looksUp) return fromCaller ? 'yes' : 'no'
+  // A cart has a session too
+  if (looksUp) return !fromCaller ? 'no' : /SessionId$/.test(name) ? 'maybe' : 'yes'
   if (looksAt) {
     if (/(?:ApiKey|Signature)$/.test(name) || (fromCaller && (args.length === 0 || !/(?:Request|Role|Roles|Member|User)$/.test(name)))) return 'yes'
     return kinds.includes('payload') && !kinds.includes('caller') ? 'no' : 'maybe'
   }
   // sessionProject(c), authContext(req): handed the request, it can only read from it who's calling
   if (!fromCaller || args.length === 0 || /^(?:create|set|start|save|make|new|init|destroy|delete|clear|end|remove)/.test(name)) return 'no'
-  // A cart has a session too
   return /(?:Id|Key)$/.test(name) ? 'maybe' : 'yes'
 }
 
@@ -231,9 +232,11 @@ export function callerChecks(file: FileContext, program: Program, more: RegExp[]
         // timingSafeEqual(secret, expected), isValidApiKey(key)
         const compares = COMPARES.test(calledName(node)) && (node.arguments.length > 1 || /key|token|secret|signature/i.test(calledName(node)))
         if (compares && node.arguments.some(isSecret)) best = 'yes'
-      } else if (node.type === 'NumericLiteral' && (node.value === 401 || node.value === 403) && parent?.type !== 'BinaryExpression') {
-        best = surer(best, node.value === 401 ? 'likely' : 'maybe')
-      } else if (node.type === 'StringLiteral' && UNAUTHORIZED.test(node.value) && parent?.type !== 'BinaryExpression') best = surer(best, 'likely')
+      } else if (parent?.type !== 'BinaryExpression') {
+        if (node.type === 'NumericLiteral' && node.value === 401) best = surer(best, 'likely')
+        // A 403 alone can be a switch: 'disabled in read-only mode'
+        else if (node.type === 'StringLiteral') best = surer(best, UNAUTHORIZED.test(node.value) ? 'likely' : node.value.length < 80 && FORBIDDEN.test(node.value) ? 'maybe' : 'no')
+      }
       if (best === 'no' && readsSecret(node) && !isInBody(node)) best = 'maybe'
       return best === 'yes'
     })

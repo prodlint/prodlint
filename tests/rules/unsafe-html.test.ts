@@ -198,7 +198,7 @@ describe('unsafe-html rule', () => {
     expect(severities('const a = <script dangerouslySetInnerHTML={{ __html: `init(${id})` }} />')).toEqual(['warning'])
     // What a library draws, by its import: a prop can be called anything
     expect(severities("import QRCode from 'qrcode'\nconst a = <div dangerouslySetInnerHTML={{ __html: qrCodeSvg }} />")).toEqual(['warning'])
-    expect(severities('const a = <div dangerouslySetInnerHTML={{ __html: qrCodeSvg }} />')).toEqual(['critical'])
+    expect(severities('const a = <div dangerouslySetInnerHTML={{ __html: svgContent }} />')).toEqual(['critical'])
   })
 
   it.each([

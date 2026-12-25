@@ -35,7 +35,7 @@ const GENERATED = /^(?:toISOString|randomUUID|uuid|uuidv\d|nanoid|createId|cuid)
 const KEEPS_TEXT = /^(?:trim|trimStart|trimEnd|toLowerCase|toUpperCase|toString|concat|slice|substring)$/
 
 // Where a value goes, by the SQL right before it. A quote is looked at apart from this
-const BEFORE_VALUE = /(?:[=<>]|\|\||\b(?:LIKE|ILIKE|REGEXP|MATCH|LIMIT|OFFSET|BETWEEN|THEN|ELSE|INTERVAL)|\bBETWEEN\s+\S{1,40}\s+AND|\b(?:IN|ANY|ALL|AGAINST)\s*\((?:[^()]*,)?|\bVALUES\s*(?:\((?:[^()]|\([^()]*\))*\)\s*,\s*)*\((?:[^()]|\([^()]*\))*|\w\s+[-+/%])\s*\(?\s*$/i
+const BEFORE_VALUE = /(?:[=<>]|\|\||\b(?:LIKE|ILIKE|REGEXP|MATCH|LIMIT|OFFSET|BETWEEN|THEN|ELSE|INTERVAL)|\bBETWEEN\s+\S{1,40}\s+AND|\b(?:IN|ANY|ALL|AGAINST)\s*\((?:[^()]*,)?|\bVALUES\s*(?:\((?:[^()]|\([^()]*\))*\)\s*,\s*)*\((?:[^()]|\([^()]*\))*|\w\s+[-+])\s*\(?\s*$/i
 // As far back as that looks
 const LOOK_BACK = 300
 // How much of a file one string is followed through, by the names it's put together from

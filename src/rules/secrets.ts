@@ -96,6 +96,9 @@ const STANDS_FOR_ONE = /^(?:[<[{(%$].*|[*x.#_-]{3,}|(?:(?:your|my|some|the|an?|d
 const HOSTED = /[\w-]{4,}\.[\w-]+\.rds\.amazonaws\.com$|\.[a-z\d]{4,8}\.mongodb\.net$|\b[a-z]{16,24}\.supabase\.(?:co|com)$|\.neon\.tech$|\.(?:upstash\.io|psdb\.cloud|cockroachlabs\.cloud|aivencloud\.com|render\.com|rlwy\.net|redis-cloud\.com|redislabs\.com|azure\.com|cloudamqp\.com)$/i
 const THIS_MACHINE = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|host\.docker\.internal)$/i
 
+/** postgres://user:password@ → password */
+const passwordOf = (url: string): string => url.slice(url.indexOf('://') + 3, -1).replace(/^[^:]*:/, '')
+
 /**
  * How bad the credentials in a connection string are, or null for none at all: a database on the
  * developer's own machine, a password that's a `${}` or a placeholder. What's left of the docs'
@@ -103,7 +106,7 @@ const THIS_MACHINE = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|host\.docker
  * (user:pass@db), is a warning
  */
 function rateConnection(url: string, rest: string): 'critical' | 'warning' | null {
-  const password = url.slice(url.indexOf('://') + 3, -1).replace(/^[^:]*:/, '')
+  const password = passwordOf(url)
   const host = /^(?:\[[^\]]*\]|[^\s:/?'"`,]*)/.exec(rest)?.[0] ?? ''
   if (THIS_MACHINE.test(host) || /\$\{|[<>*{}]|x{3,}|your[-_]/i.test(host)) return null
   if (STANDS_FOR_ONE.test(password) || /\$\{/.test(password)) return null
@@ -121,8 +124,8 @@ function hasKeyBody(lines: string[], at: number, column: number): boolean {
 const TEST_DATA = new Set(['Stripe test key', 'JWT', 'Generic API key assignment', PRIVATE_KEY, CONNECTION_STRING])
 
 /** A test's credentials that aren't the test's own: a hosted database, a Supabase service_role key */
-const opensProduction = (name: string, reported: string, after: string): boolean =>
-  name === CONNECTION_STRING ? HOSTED.test(/^[^\s:/?'"`,]*/.exec(after)?.[0] ?? '') : reported === SERVICE_ROLE
+const opensProduction = (name: string, reported: string, match: string, after: string): boolean =>
+  name === CONNECTION_STRING ? !NO_PASSWORD.test(passwordOf(match)) && HOSTED.test(/^[^\s:/?'"`,]*/.exec(after)?.[0] ?? '') : reported === SERVICE_ROLE
 
 export const secretsRule: Rule = {
   id: 'secrets',
@@ -156,7 +159,7 @@ export const secretsRule: Rule = {
           else if (name === PRIVATE_KEY ? !hasKeyBody(file.lines, i, match.index + match[0].length) : isSampleKey(match[0], after)) severity = null
           if (!severity) continue
           // A test's own key or database, which opens nothing. A live key there is as leaked as anywhere
-          if (inTest && TEST_DATA.has(name) && !opensProduction(name, reported, after)) severity = 'warning'
+          if (inTest && TEST_DATA.has(name) && !opensProduction(name, reported, match[0], after)) severity = 'warning'
           if (name === ASSIGNED && (inTest || /0123456|1234567|abcdef0|abcdefg/i.test(match[0]))) continue
           findings.push({
             ruleId: 'secrets',

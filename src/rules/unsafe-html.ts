@@ -99,13 +99,24 @@ function isHarmlessHtml(node: Node, values: Values): boolean {
   return false
 }
 
-/** Whether all a script takes in is what a snippet does: gtag('config', '${measurementId}') */
-function isSnippet(html: Node, values: Values): boolean {
-  if (html.type === 'TemplateLiteral') return html.expressions.every(e => isHarmlessHtml(e, values) || isSnippet(unwrapExpression(e), values))
-  if (html.type === 'BinaryExpression') return [html.left, html.right].every(e => isHarmlessHtml(e, values) || isSnippet(unwrapExpression(e), values))
-  if (html.type === 'Identifier') return SNIPPET_VALUE.test(html.name)
-  if (html.type === 'MemberExpression') return html.property.type === 'Identifier' && !/^name$/i.test(html.property.name) && SNIPPET_VALUE.test(html.property.name)
-  return false
+/**
+ * Whether a script shows something put into it that isn't what a snippet takes: `"${user.name}"`, and
+ * not gtag('config', '${measurementId}'). What a call gives is out of sight, and so is a script
+ * that's all somewhere else
+ */
+function putsDataIn(script: Node, values: Values, depth = 0): boolean {
+  script = unwrapExpression(script)
+  if (depth > 5 || isHarmlessHtml(script, values)) return false
+  if (script.type === 'Identifier') {
+    // const themeScript = `(${setTheme.toString()})()`
+    const set = values.bindingOf(script)?.values ?? []
+    if (depth === 0) return set.length === 1 && putsDataIn(set[0].node, values, depth + 1)
+    return !SNIPPET_VALUE.test(script.name)
+  }
+  const parts = script.type === 'TemplateLiteral' ? script.expressions : script.type === 'BinaryExpression' ? [script.left, script.right] : null
+  if (parts) return parts.some(part => putsDataIn(part, values, depth + 1))
+  return depth > 0 && script.type === 'MemberExpression' && script.property.type === 'Identifier' &&
+    (/^name$/i.test(script.property.name) || !SNIPPET_VALUE.test(script.property.name))
 }
 
 /**
@@ -119,9 +130,11 @@ function rateHtml(value: Node, tag: string | undefined, values: Values, draws: b
   if (isHarmlessHtml(html, values)) return null
   if (values.isTyped(html)) return 'critical'
   if (tag === 'style') return html.type === 'Identifier' || html.type === 'MemberExpression' ? 'warning' : 'info'
-  // A whole script out of sight, an inline one a function or a file of the project gives
-  if (tag === 'script') return isSnippet(html, values) || html.type === 'CallExpression' || (html.type === 'Identifier' && !values.bindingOf(html)?.values.length) ? 'warning' : 'critical'
-  return draws && DRAWN.test(html.type === 'Identifier' ? html.name : html.type === 'MemberExpression' && html.property.type === 'Identifier' ? html.property.name : calledName(html)) ? 'warning' : 'critical'
+  if (tag === 'script') return putsDataIn(html, values) ? 'critical' : 'warning'
+  const name = html.type === 'Identifier' ? html.name : html.type === 'MemberExpression' && html.property.type === 'Identifier' ? html.property.name : calledName(html)
+  // drawMermaid(source) of another file may do what a library's would. highlightMatch() of this one shows
+  const elsewhere = html.type === 'CallExpression' && !values.functionOf(unwrapExpression(html.callee))
+  return DRAWN.test(name) && (draws || elsewhere || /^qr|qr_?code/i.test(name)) ? 'warning' : 'critical'
 }
 
 export const unsafeHtmlRule: Rule = {

@@ -24,6 +24,7 @@ const VERIFICATION_PATTERNS = [
   /webhook-secret/i,
 ]
 
+const DEVELOPMENT_ONLY = /\bNODE_ENV\s{0,5}===?\s{0,5}['"]production['"]/
 // Middleware that checks it, by its name: line.middleware(config), twilio.webhook(), verifyShopifyWebhook
 const VERIFIES = /verif|signature|webhook|hmac|validat|\.middleware\s*\(/i
 
@@ -97,6 +98,8 @@ export const missingWebhookVerificationRule: Rule = {
         if (route.middleware.some(m => VERIFIES.test(file.content.slice(m.start ?? 0, Math.min(m.end ?? 0, (m.start ?? 0) + 300))))) continue
         const asked = ask(route.elsewhere ?? file, route.handler)
         if (asked === 'yes') continue
+        // One for the developer alone, which production turns away
+        if (DEVELOPMENT_ONLY.test((route.elsewhere ?? file).content.slice(route.handler.start ?? 0, Math.min(route.handler.end ?? 0, (route.handler.start ?? 0) + 2000)))) continue
         const severity = asked === 'no' && route.guard === 'nothing' && !maybeGuarded ? 'critical' : 'warning'
         if (worst === 'critical' || worst === severity) continue
         worst = severity
