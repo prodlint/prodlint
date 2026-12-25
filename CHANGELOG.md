@@ -93,7 +93,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **One file could end the whole scan.** A rule that failed on one, on an expression of thousands of
   strings for one, ended it with exit code 2 and no report. The rest is scanned now, and the rule that
   failed is reported on that file: a critical for a security rule, so a check that couldn't run still
-  fails CI. A rule also stops after a few seconds of work on one file.
+  fails CI. That goes for a rule that needs too much work on one file, too, and `--baseline` doesn't
+  hide it.
 - **`--json` and `--sarif` were cut off after 64 KB in a pipe** when there were criticals.
 - **A `package.json` anywhere in the scanned tree changed how every file was judged.** Framework
   detection merged the dependencies of every nested `package.json`, in a workspace or not. So an

@@ -41,6 +41,8 @@ const METHOD = /^(?:get|head|post|put|patch|delete|del|all)$/
 const HOOK = /^(?:onRequest|preHandler|preValidation|preParsing|beforeHandle|onBeforeHandle|middleware)$/
 // A package that's about who's calling: express-jwt, @clerk/express, firebase-admin
 const AUTH_PACKAGE = /(?:^|[-_/@])(?:auth\w*|jwt|oauth2?|oidc|openid\w*|passport\w*|clerk\w*|keycloak\w*|okta|cognito|supertokens|better-auth|workos|stytch|firebase-admin|lucia|bearer\w*)(?:$|[-_/])/i
+// Only finds out who's calling: session({ secret }), passport.initialize(), clerkMiddleware()
+const FINDS_OUT = /^(?:express-session|cookie-session|client-sessions|koa-session|koa-generic-session|passport|koa-passport|hono-sessions|@clerk\/(?:express|fastify|hono)|@hono\/clerk-auth)$/
 const RANK = { nothing: 0, attaches: 1, checks: 2 } as const
 // The longest path a check's prefix is looked for in, by its segments
 const MAX_SEGMENTS = 30
@@ -325,6 +327,8 @@ function readServerRoutes(file: FileContext, asks: Asks, served: boolean, module
       // Its code may hand it on to something this can't read. validateUser() looks at the body
       return named === 'checks' && !/^valid/i.test(calledName(node) || (callee.type === 'Identifier' ? callee.name : '')) ? 'attaches' : 'nothing'
     }
+    // A store of sessions, or Clerk's middleware, turns no one away: the handler has to ask, and it's read
+    if (named === 'attaches' && !(node.type === 'CallExpression' && node.arguments.some(a => isFunction(unwrapExpression(a)))) && FINDS_OUT.test(values.importedAs(callee.type === 'MemberExpression' ? callee.object : callee)?.source ?? '')) return 'nothing'
     if (named === 'checks' || named === 'attaches') return named
     // const guard = requireRole('admin')
     const value = node.type === 'Identifier' ? values.bindingOf(node)?.values[0]?.node : undefined

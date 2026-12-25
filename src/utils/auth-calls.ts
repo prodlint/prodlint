@@ -172,6 +172,15 @@ function readsSecret(node: Node): boolean {
     subtreeContains(callee, n => n.type === 'Identifier' && /^(?:headers|header|searchParams|cookies|cookieStore|req|request)$/.test(n.name))
 }
 
+/** One of the request's headers, or a name set to one: req.headers['x-init-data'], request.headers.get('x-signature') */
+function isHeader(node: Node, values: Values, depth = 0): boolean {
+  node = unwrapExpression(node)
+  if (node.type === 'Identifier') return depth < 5 && values.setFrom(node).some(from => isHeader(from, values, depth + 1))
+  if (node.type === 'MemberExpression') return /(?:^|\.)(?:req|request)\.headers(?:\.|$)/.test(`${pathOf(node.object)}.`)
+  const { callee } = node as { callee?: Node }
+  return /^(?:get|header)$/.test(calledName(node)) && callee !== undefined && /^(?:req|request)(?:\.headers)?\.(?:get|header)$/.test(pathOf(callee))
+}
+
 /** A password in a body is what someone sends to be kept as often as to be checked */
 const isInBody = (node: Node): boolean => /\.body\.\w+$/.test(pathOf(node))
 
@@ -323,6 +332,7 @@ function callerChecks(file: FileContext, program: Program, more: MorePatterns, m
         if (/compare|equal/i.test(name) && args.some(isSent) && args.some(a => !isSent(a) && !values.isTyped(a))) best = 'yes'
       } else if (node.type === 'IfStatement' || node.type === 'ConditionalExpression') {
         looks ||= identifies(node.test, values)
+        if (node.type === 'IfStatement' && handsBackRefusal(node, values)) best = surer(best, 'maybe')
       } else if (node.type === 'LogicalExpression') {
         looks ||= identifies(node.left, values)
       } else if (node.type === 'TryStatement') {
@@ -340,6 +350,22 @@ function callerChecks(file: FileContext, program: Program, more: MorePatterns, m
     return refuses && looks ? surer(best, 'likely') : best
   }
   return asks
+}
+
+// What turns someone away, by a word of its name. Not a cache, a rate limit or a schema, which answer the same way
+const REFUSES = /^(?:refus(?:e[ds]?|al)|den(?:y|ied)|guard(?:ed)?|gate|block(?:ed)?|reject(?:ed|ion)?|forbid(?:den)?|access|allow(?:ed)?|permit(?:ted)?)$/i
+
+/** const refused = refuse(request, id); if (refused) return refused: what a function made of the request is the answer */
+function handsBackRefusal({ test, consequent }: Extract<Node, { type: 'IfStatement' }>, values: Values): boolean {
+  const last = consequent.type === 'BlockStatement' ? consequent.body[consequent.body.length - 1] : consequent
+  if (last?.type !== 'ReturnStatement' || !last.argument) return false
+  const name = unwrapExpression(last.argument)
+  if (name.type !== 'Identifier') return false
+  const [from, ...more] = values.setFrom(name)
+  const call = from && unwrapExpression(from)
+  if (more.length > 0 || call?.type !== 'CallExpression' || !call.arguments.some(a => a.type === 'Identifier' && REQUEST_NAME.test(a.name))) return false
+  return nameWords(`${name.name} ${calledName(call)}`).some(word => REFUSES.test(word)) &&
+    subtreeContains(test, n => n.type === 'Identifier' && n.name === name.name)
 }
 
 /** Turns someone away as not signed in: a 401, or a text that says so */
@@ -408,6 +434,8 @@ function readIdentifies(node: Node, values: Values, handed: boolean, depth: numb
       }
       if (on && PAYLOAD.test(name) && REQUEST_NAME.test(pathOf(on).split('.')[0])) return false
       if (inside(node.arguments, true) || (on !== null && inside([on]))) return true
+      // checkInitData(req.headers['x-telegram-init-data'], process.env.BOT_TOKEN): signed with it, whatever the header is called
+      if (node.arguments.some(a => isSecretEnv(a) && !OWN_KEY.test(pathOf(a))) && node.arguments.some(a => isHeader(a, values))) return true
       return node.arguments.length === 0 && callee.type === 'Identifier' && LOOKS_UP_WHO.test(name)
     }
     case 'BinaryExpression': case 'LogicalExpression': return inside([node.left.type === 'PrivateName' ? null : node.left, node.right], handed)
@@ -460,6 +488,8 @@ export function guards(middleware: Node): 'checks' | 'attaches' | 'nothing' | 'u
   if (node.type === 'Identifier') names.push(node.name)
   // The end of a name says what it is, and a name can be as long as the file
   names.forEach((name, i) => { names[i] = name.slice(-80) })
+  // gate.handle, new Gate().use: the method says nothing, what it's a method of may
+  if (unwrapExpression(middleware).type === 'MemberExpression' && /^(?:handle|use|run|execute|middleware)$/.test(names[0])) names.shift()
   const [name] = names
   if (!name) return 'unknown'
   if (ATTACHES.test(name)) return 'attaches'
