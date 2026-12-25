@@ -53,10 +53,14 @@ const isFunction = (node: Node) =>
 /** Whether a package makes a server that readServerRoutes can read */
 export const isServerPackage = (name: string): boolean => SERVER_PACKAGE.test(name)
 
+const NAMES_SERVER = /\b(?:express|fastify|hono|koa|polka|restify|elysia|itty-router)\b/i
+// Adds the files of a folder as routes, to an app that its command line makes
+const AUTOLOADS = /^(?:@fastify\/autoload|fastify-autoload|express-file-routing|express-fs-routes|@hono\/vite-dev-server)$/
+
 /** Whether a file has anything for readServerRoutes to read, by its text alone */
 export function mayServe(content: string): boolean {
   return /\.(?:get|post|put|patch|delete|del|all|route|use|addHook|register)\s{0,20}(?:<[^>()]{0,300}>)?\s{0,20}\(/.test(content) &&
-    /\b(?:express|fastify|hono|koa|polka|restify|elysia|itty-router)\b|\b(?:app|router|server|instance)\b/i.test(content)
+    (NAMES_SERVER.test(content) || /\b(?:app|router|server|instance)\b/i.test(content))
 }
 
 /** What a project's files put in front of each other's routes */
@@ -83,7 +87,8 @@ export function readServers(sources: FileContext[], modules: Modules, project: P
   const readAll = () => {
     mounts = new Map()
     for (const file of sources) {
-      if (!file.ast || !mayServe(file.content) || isTestFile(file.relativePath)) continue
+      // const app = express(); registerRoutes(app); app.listen(5000) adds no route of its own
+      if (!file.ast || !(mayServe(file.content) || NAMES_SERVER.test(file.content)) || isTestFile(file.relativePath)) continue
       try {
         const read = readServerRoutes(file, asksOf(file, modules), true, modules)
         if (read.guardsAll) guarded.add(packageFolderOf(project, file.relativePath))
@@ -158,7 +163,10 @@ export function readServerRoutes(file: FileContext, asks: Asks, served: boolean,
   // this.router = express.Router(), or router = Router() of a class
   const fields = new Map<string, Node>()
   walkAST(program, (node) => {
-    if (node.type === 'ImportDeclaration' && SERVER_PACKAGE.test(node.source.value)) importsServer = true
+    if (node.type === 'ImportDeclaration') {
+      if (SERVER_PACKAGE.test(node.source.value)) importsServer = true
+      if (AUTOLOADS.test(node.source.value)) makesApp = true
+    }
     if (node.type === 'ClassProperty' && node.value && node.key.type === 'Identifier') fields.set(node.key.name, node.value)
     if (node.type === 'AssignmentExpression' && node.left.type === 'MemberExpression' && node.left.object.type === 'ThisExpression' && node.left.property.type === 'Identifier') fields.set(node.left.property.name, node.right)
   })
@@ -343,7 +351,12 @@ export function readServerRoutes(file: FileContext, asks: Asks, served: boolean,
     return callee.type === 'MemberExpression' ? appOf(callee.object) : null
   }
 
+  // A router's checks are for its own routes, and it's mounted somewhere
+  const isRouter = (app: Binding | Node): boolean =>
+    'type' in app && /^(?:Router|router|KoaRouter|AutoRouter|IttyRouter)$/.test(app.type === 'NewExpression' && app.callee.type === 'Identifier' ? app.callee.name : calledName(app))
+
   walkAST(program, (node) => {
+    if ((node.type === 'CallExpression' || node.type === 'NewExpression') && !makesApp && appOf(node) === node && !isRouter(node)) makesApp = true
     if (node.type !== 'CallExpression' || !node.loc) return
     const callee = unwrapExpression(node.callee)
     const args = node.arguments
@@ -467,9 +480,6 @@ export function readServerRoutes(file: FileContext, asks: Asks, served: boolean,
   let guardsAll = false
   found.sort((a, b) => a.at - b.at)
   for (const { app, use, at } of found) {
-    // Not a router's: its checks are for its own routes
-    const isRouter = 'type' in app && /^(?:Router|router|KoaRouter|AutoRouter|IttyRouter)$/.test(app.type === 'NewExpression' && app.callee.type === 'Identifier' ? app.callee.name : calledName(app))
-    if ('type' in app && !isRouter) makesApp = true
     if (!use) continue
     for (const file of use.mounted) mounts.push({ file, guard: path => ({ guard: strongest(use.guard, guardAt(app, under(use.prefix, path), at)), path: under(use.prefix, path) }) })
     for (const router of use.routers ?? []) {
@@ -485,7 +495,7 @@ export function readServerRoutes(file: FileContext, asks: Asks, served: boolean,
     const first = checks.get(prefix) ?? { checks: Infinity, attaches: Infinity }
     first[use.guard] = Math.min(first[use.guard], at)
     checks.set(prefix, first)
-    if (use.guard === 'checks' && !isRouter && (prefix === '' || /^\/(?:api|v\d+)(?:\/v\d+)?$/.test(prefix))) guardsAll = true
+    if (use.guard === 'checks' && !isRouter(app) && (prefix === '' || /^\/(?:api|v\d+)(?:\/v\d+)?$/.test(prefix))) guardsAll = true
   }
   const routes = found.flatMap(({ app, route, at }) => (route ? [{ ...route, guard: route.guard === 'checks' ? route.guard : strongest(route.guard, guardAt(app, route.path, at)) }] : []))
   return { routes, mounts, guardsAll, makesApp }
