@@ -62,8 +62,9 @@ const ESCAPES = /^(?:_?esc(?:ape)?(?:d|_?(?:html|xml|text|attr(?:ibute)?s?|marku
 const ASSET = /\.(?:svg|png|jpe?g|gif|webp|avif|ico|css|html?)(?:\?.*)?$|^\//
 // What a library draws, and not what someone wrote: a QR code, a diagram, highlighted code. By the
 // name of what it gives and by the library, which the file has to import: `svgContent` can be a prop
-const DRAWN = /svg|qr_?code|^qr$|mermaid|katex|highlight|shiki|barcode|chart|diagram|renderToString|renderToStaticMarkup|^html$|^code$/i
-const DRAWS = /shiki|mermaid|katex|qr-?code|highlight\.js|lowlight|prism|refractor|barcode|bwip|viz(?:\.js|-js)|graphviz|mathjax|multiavatar|dicebear|jdenticon|react-dom\/server/i
+const DRAWN = /svg|qr_?code|^qr$|mermaid|katex|highlight|shiki|barcode|chart|diagram|renderToString|renderToStaticMarkup/i
+// By the package's whole name: @/lib/prisma isn't prismjs
+const DRAWS = /^(?:shiki|@shikijs\/.*|mermaid|katex|(?:rehype|remark)-katex|@?qr-?code[\w-]*|qrcode\.react|highlight\.js|lowlight|prismjs|prism-react-renderer|refractor|jsbarcode|bwip-js|viz\.js|@viz-js\/.*|@?graphviz[\w-]*|mathjax[\w-]*|@multiavatar\/.*|@dicebear\/.*|jdenticon|react-dom\/server)(?:\/.*)?$/i
 // What goes in an analytics or a chat snippet: an ID, a key, a domain
 const SNIPPET_VALUE = /(?:^|[a-z\d_])(?:id|ids|key|token|nonce|domain|host|src|url|version|locale|lang|theme|config|env|currency|layer|name)$|^(?:id|key|token|nonce|domain|host|src|url|config|theme|storageKey|defaultTheme|attribute)$/i
 
@@ -134,6 +135,10 @@ function rateHtml(value: Node, tag: string | undefined, values: Values, draws: b
   const name = html.type === 'Identifier' ? html.name : html.type === 'MemberExpression' && html.property.type === 'Identifier' ? html.property.name : calledName(html)
   // drawMermaid(source) of another file may do what a library's would. highlightMatch() of this one shows
   const elsewhere = html.type === 'CallExpression' && !values.functionOf(unwrapExpression(html.callee))
+  // const html = await codeToHtml(code): shiki's, whatever it's put in
+  const [set] = html.type === 'Identifier' ? values.bindingOf(html)?.values ?? [] : []
+  const made = set ? unwrapExpression(set.node) : html
+  if (made.type === 'CallExpression' && DRAWS.test(values.importedAs(made.callee)?.source ?? '')) return 'warning'
   return DRAWN.test(name) && (draws || elsewhere || /^qr|qr_?code/i.test(name)) ? 'warning' : 'critical'
 }
 

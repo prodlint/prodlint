@@ -44,13 +44,16 @@ export function readModules(sources: FileContext[]): Modules {
   const resolve = (from: string, source: string): FileContext | undefined => {
     const name = source.replace(EXTENSION, '')
     if (/^\.\.?(?:\/|$)/.test(name)) return files.get(posix.normalize(posix.join(posix.dirname(from), name)).replace(/\/$/, '').replace(/^\.$/, ''))
-    // '@/lib/auth', '~/lib/auth', '#lib/auth', 'src/lib/auth': under a folder above this file, the nearest first
-    const alias = /^(?:[@~#][\w-]*\/|#)(.+)$/.exec(name)?.[1] ?? (/^src\//.test(name) ? name : undefined)
-    if (!alias) return undefined
-    for (let folder = posix.dirname(from), steps = 0; steps < 20; folder = posix.dirname(folder), steps++) {
+    // '@/lib/auth', '~/lib/auth', '#lib/auth', '@routes/users', and 'lib/auth' where a tsconfig sets
+    // baseUrl: under a folder above this file, the nearest first
+    const paths = [/^(?:[@~#][\w-]*\/|#)(.+)$/.exec(name)?.[1], name.replace(/^[@~#]\/?/, '')].filter((path): path is string => !!path && path.includes('/'))
+    if (/^[@~#]\//.test(name)) paths[1] = name.slice(2)
+    for (let folder = posix.dirname(from), steps = 0; paths.length > 0 && steps < 20; folder = posix.dirname(folder), steps++) {
       for (const under of ['', 'src', 'app']) {
-        const found = files.get(posix.join(folder, under, alias))
-        if (found) return found
+        for (const path of paths) {
+          const found = files.get(posix.join(folder, under, path))
+          if (found) return found
+        }
       }
       if (folder === '.') break
     }

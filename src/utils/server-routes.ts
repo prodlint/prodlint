@@ -1,5 +1,5 @@
 import type { Node } from '@babel/types'
-import { unwrapExpression, walkAST } from './ast.js'
+import { subtreeContains, unwrapExpression, walkAST } from './ast.js'
 import { asksOf, guards, isCode } from './auth-calls.js'
 import type { Binding } from './scopes.js'
 import { calledName, readValues } from './values.js'
@@ -93,6 +93,7 @@ export function readServers(sources: FileContext[], modules: Modules, project: P
         const read = readServerRoutes(file, asksOf(file, modules), true, modules)
         if (read.guardsAll) guarded.add(packageFolderOf(project, file.relativePath))
         if (read.makesApp) apps.add(packageFolderOf(project, file.relativePath))
+        if (read.mountsUnseen) guarded.add(packageFolderOf(project, file.relativePath))
         for (const { file: mounted, guard } of read.mounts) {
           if (mounted === file) continue
           const places = mounts.get(mounted.relativePath)
@@ -144,6 +145,8 @@ interface ServerFile {
   mounts: Mount[]
   /** Whether it puts a check in front of every route of an app: app.use(requireUser) */
   guardsAll: boolean
+  /** Whether it has a check in front of routers it doesn't name: router.use(require('./' + file)) */
+  mountsUnseen: boolean
   /** Whether it makes the app itself, so that nothing outside of it can be in front of its routes */
   makesApp: boolean
 }
@@ -324,7 +327,7 @@ export function readServerRoutes(file: FileContext, asks: Asks, served: boolean,
   const text = (node: Node | undefined): string | null =>
     node?.type === 'StringLiteral' ? node.value : node?.type === 'TemplateLiteral' ? node.quasis.map(q => q.value.cooked).join(':_').replace(/^:_(?=\/)/, '') : null
 
-  const found: { at: number; app: Binding | Node; use?: { prefix: string; guard: Guard; mounted: FileContext[]; routers?: (Binding | Node)[] }; route?: ServerRoute }[] = []
+  const found: { at: number; app: Binding | Node; use?: { prefix: string; guard: Guard; mounted: FileContext[]; routers?: (Binding | Node)[]; unseen?: boolean }; route?: ServerRoute }[] = []
 
   /** The file a router or a plugin that's mounted is in: usersRouter, usersRouter.routes(), usersRoutes(deps) */
   const mountedFile = (node: Node): FileContext | undefined => {
@@ -341,6 +344,14 @@ export function readServerRoutes(file: FileContext, asks: Asks, served: boolean,
     }
     return undefined
   }
+
+  /** require('./' + file), and a name set to one or to an import() of one */
+  const loadsUnseen = (node: Node): boolean => subtreeContains(node, (n) => {
+    if (n.type === 'Identifier') return (values.bindingOf(n)?.values ?? []).some(({ node: value }) => value !== node && isUnseen(unwrapExpression(value)))
+    return isUnseen(n)
+  })
+  const isUnseen = (n: Node): boolean => n.type === 'CallExpression' && (n.callee.type === 'Import' || calledName(n) === 'require') &&
+    n.arguments[0]?.type !== 'StringLiteral'
 
   /** The app of this file that an argument is, or that its .routes() are of */
   const routerOf = (node: Node): Binding | Node | null => {
@@ -387,7 +398,7 @@ export function readServerRoutes(file: FileContext, asks: Asks, served: boolean,
         : name === 'route' ? 'nothing' : rest.reduce<Guard>((all, a) => strongest(all, guardOf(a)), 'nothing')
       // app.use(router.routes()), app.route('/users', users) of this file
       const routers = rest.map(routerOf).filter((router): router is Binding | Node => router !== null && router !== app)
-      found.push({ at, app, use: { prefix: path ?? '', guard, mounted, routers } })
+      found.push({ at, app, use: { prefix: path ?? '', guard, mounted, routers, unseen: rest.some(loadsUnseen) } })
       return
     }
 
@@ -478,9 +489,11 @@ export function readServerRoutes(file: FileContext, asks: Asks, served: boolean,
 
   const mounts: Mount[] = []
   let guardsAll = false
+  let mountsUnseen = false
   found.sort((a, b) => a.at - b.at)
   for (const { app, use, at } of found) {
     if (!use) continue
+    if (use.unseen && strongest(use.guard, guardAt(app, use.prefix, at)) !== 'nothing') mountsUnseen = true
     for (const file of use.mounted) mounts.push({ file, guard: path => ({ guard: strongest(use.guard, guardAt(app, under(use.prefix, path), at)), path: under(use.prefix, path) }) })
     for (const router of use.routers ?? []) {
       const places = mountedIn.get(router)
@@ -498,7 +511,7 @@ export function readServerRoutes(file: FileContext, asks: Asks, served: boolean,
     if (use.guard === 'checks' && !isRouter(app) && (prefix === '' || /^\/(?:api|v\d+)(?:\/v\d+)?$/.test(prefix))) guardsAll = true
   }
   const routes = found.flatMap(({ app, route, at }) => (route ? [{ ...route, guard: route.guard === 'checks' ? route.guard : strongest(route.guard, guardAt(app, route.path, at)) }] : []))
-  return { routes, mounts, guardsAll, makesApp }
+  return { routes, mounts, guardsAll, mountsUnseen, makesApp }
 }
 
 /**

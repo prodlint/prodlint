@@ -14,9 +14,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   front of a route, in an `app.use()` or a hook before it, in a plugin's options or in the handler.
   - **What a check does counts, not its name.** Middleware, helpers and controllers in other files
     of the project are read, and a router is judged by where it's mounted.
-  - An open route that changes something is **critical**. One with no effect the code shows is a
-    warning, and so is `POST /users`, which may be how people sign up. It's info where a check may
-    be out of sight: middleware that can't be read, a 401 of the handler's own, a library's router.
+  - An open route that changes something is **critical**. It's a warning where the code shows no
+    effect, where it turns people away with a 401 by a check that can't be read, and where it's
+    often open on purpose: `POST /users`, a checkout, a code to sign in with. It's info where a check
+    may be out of sight: middleware that can't be read, a library's router.
   - `// prodlint-disable-next-line auth-checks` above a public route leaves the file's others checked.
 
 ### Fixed

@@ -506,7 +506,7 @@ describe('auth-checks when the auth middleware matcher excludes /api', () => {
   })
 
   it('takes a 401 for a check it cannot read', () => {
-    expect(severities("export async function DELETE(req) {\n  const who = await whoami(req)\n  if (!who) return new Response(null, { status: 401 })\n  await db.note.delete({ where: { id: 1 } })\n}")).toEqual(['info'])
+    expect(severities("export async function DELETE(req) {\n  const who = await whoami(req)\n  if (!who) return new Response(null, { status: 401 })\n  await db.note.delete({ where: { id: 1 } })\n}")).toEqual(['warning'])
   })
 
   // Each was taken for a login check, and none is one

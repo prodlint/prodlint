@@ -1,5 +1,5 @@
 import type { Node } from '@babel/types'
-import { isUserInputNode, unwrapExpression, walkAST } from './ast.js'
+import { isUserInputNode, subtreeContains, unwrapExpression, walkAST } from './ast.js'
 import { bindNames } from './scopes.js'
 import type { Binding } from './scopes.js'
 
@@ -19,6 +19,8 @@ const READS_ARGUMENT = /^(?:entries|keys|values|freeze|from|isArray|stringify)$/
 const ADDS = /^(?:push|unshift|splice|fill|copyWithin|set|add)$/
 // Looks a value up in what's allowed: SORTS.includes(sort), COLUMNS.has(column), /^\w+$/.test(name)
 const LOOKS_UP = /^(?:includes|has|hasOwn|hasOwnProperty|indexOf|test)$/
+// A regex for the whole of a name: ^[a-z_]+$, ^\d{4}-\d{2}$. Not ^\S+@\S+$, which a quote passes
+const ONLY_WORDS = /^\^(?:\[(?!\^)[\w\-.\\]+\]|\\[wd]|[\w-]|[+*?(){},|:])+\$$/
 // How far to follow a name or a chain
 const MAX_DEPTH = 40
 
@@ -47,10 +49,10 @@ export interface Values {
   functionOf(name: Node): Node | undefined
   /** What's put in the array a name or query.where holds, and whether that's all there can be in it */
   itemsOf(name: Node): { items: Node[]; whole: boolean } | undefined
-  /** Whether the file looks the value up in a list of its own, or tries a regex on it, somewhere */
+  /** Whether the file looks this value up in a list of its own, or tries a regex on it that lets no quote through */
   isLookedUp(node: Node): boolean
-  /** Whether a condition is such a look-up: SORTS.includes(sort) ? sort : 'id' */
-  looksUp(test: Node): boolean
+  /** Whether a condition is such a look-up of something in `value`: SORTS.includes(sort) ? sort : 'id' */
+  looksUp(test: Node, value?: Node): boolean
 }
 
 // One per file, however many rules ask
@@ -233,7 +235,7 @@ function valuesOf(program: Node): Values {
   const comesFrom = read(comesFromRequest)
   const holdsRequest = read((node, depth) => holds(node, depth, false))
   const holdsTyped = read((node, depth) => holds(node, depth, true))
-  let lookedUp: Set<string> | undefined
+  let lookedUp: Map<Binding | string, Set<string>> | undefined
   const itemsKnown = new Map<Binding, { items: Node[]; whole: boolean }>()
   // Names being read as numbers. One that leads back to itself (count = count + 1) counts as one
   // while it's read, so the ones that turned out numbers on the way are only that if it is
@@ -304,34 +306,46 @@ function valuesOf(program: Node): Values {
     },
     isLookedUp(node) {
       if (!lookedUp) {
-        lookedUp = new Set()
-        for (const { list, of } of lookUps) if (isList(list)) lookedUp.add(pathOf(of))
-        lookedUp.delete('')
-      }
-      return lookedUp.size > 0 && lookedUp.has(pathOf(node))
-    },
-    looksUp(test) {
-      test = unwrapExpression(test)
-      if (test.type === 'LogicalExpression' && test.operator === '&&') return values.looksUp(test.left) || values.looksUp(test.right)
-      if (test.type === 'BinaryExpression') {
-        if (test.operator === 'in') return isList(test.right)
-        // sort === 'name' ? sort : 'id', and SORTS.indexOf(sort) !== -1
-        if (/^===?$/.test(test.operator) && [test.left, test.right].some(side => unwrapExpression(side).type === 'StringLiteral')) {
-          // typeof sort === 'string' says nothing of which
-          return ![test.left, test.right].some(side => unwrapExpression(side).type === 'UnaryExpression')
+        lookedUp = new Map()
+        for (const { list, of } of lookUps) {
+          const path = pathOf(of)
+          if (!path || !isList(list)) continue
+          // By the declaration: another function's `status` is another one
+          const whose = bound.get(rootNode(of)) ?? ''
+          if (!lookedUp.has(whose)) lookedUp.set(whose, new Set())
+          lookedUp.get(whose)!.add(path)
         }
-        return values.looksUp(test.left)
+      }
+      return lookedUp.size > 0 && lookedUp.get(bound.get(rootNode(node)) ?? '')?.has(pathOf(node)) === true
+    },
+    looksUp(test, value) {
+      test = unwrapExpression(test)
+      // tab === 'mine' ? … : '' says nothing of the user's ID in it
+      const isOf = (of: Node | undefined) => value === undefined || (of !== undefined && pathOf(of) !== '' && subtreeContains(value, n => pathOf(n) === pathOf(of)))
+      if (test.type === 'LogicalExpression' && test.operator === '&&') return values.looksUp(test.left, value) || values.looksUp(test.right, value)
+      if (test.type === 'BinaryExpression') {
+        if (test.operator === 'in') return isList(test.right) && isOf(test.left)
+        // sort === 'name' ? sort : 'id', and SORTS.indexOf(sort) !== -1
+        const sides = [test.left, test.right].map(unwrapExpression)
+        if (/^===?$/.test(test.operator) && sides.some(side => side.type === 'StringLiteral')) {
+          // typeof sort === 'string' says nothing of which
+          return !sides.some(side => side.type === 'UnaryExpression') && isOf(sides.find(side => side.type !== 'StringLiteral'))
+        }
+        return values.looksUp(test.left, value)
       }
       const callee = isCall(test) ? unwrapExpression((test as { callee: Node }).callee) : test
-      return callee.type === 'MemberExpression' && LOOKS_UP.test(calledName(test)) && isList(callee.object)
+      return callee.type === 'MemberExpression' && LOOKS_UP.test(calledName(test)) && isList(callee.object) && isOf((test as { arguments: Node[] }).arguments[0])
     },
   }
   return values
 
-  /** A list the code has: a constant, a Set or a Map of one, a regex, or a name in capitals */
+  /** A list the code has: a constant, a Set or a Map of one, a regex that lets no quote through, or a name in capitals */
   function isList(node: Node): boolean {
     node = unwrapExpression(node)
-    if (constant(node, 0) || isConstantName(node)) return true
+    const held = node.type === 'Identifier' ? only(node) : undefined
+    const regex = held ? unwrapExpression(held) : node
+    if (regex.type === 'RegExpLiteral') return ONLY_WORDS.test(regex.pattern)
+    if (constant(node, 0) || (isConstantName(node) && !held)) return true
     if (node.type === 'Identifier') {
       const value = only(node)
       return value !== undefined && !changed.has(bound.get(node)!) && value.type === 'NewExpression' && isList(value)
@@ -517,10 +531,10 @@ function valuesOf(program: Node): Values {
       if (node.operator !== '&&') return request(node.left, depth + 1) || request(node.right, depth + 1)
       // isSort(req.query.sort) && req.query.sort
       const checked = isCall(node.left) && (node.left as { arguments: Node[] }).arguments.some(a => pathOf(a) !== '' && pathOf(a) === pathOf(node.right))
-      return !checked && !values.looksUp(node.left) && request(node.right, depth + 1)
+      return !checked && !values.looksUp(node.left, node.right) && request(node.right, depth + 1)
     }
     // req.query.sort ? req.query.sort : 'id'. Not one the condition looked up in a list
-    if (node.type === 'ConditionalExpression') return !values.looksUp(node.test) && (request(node.consequent, depth + 1) || request(node.alternate, depth + 1))
+    if (node.type === 'ConditionalExpression') return !values.looksUp(node.test, node.consequent) && (request(node.consequent, depth + 1) || request(node.alternate, depth + 1))
     if (typing && (node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression')) {
       // const body = await req.json(); body.sort
       return !(node.property.type === 'Identifier' && !node.computed && /^(?:length|size|type)$/.test(node.property.name)) && holdsTyped(node.object, depth + 1)

@@ -2,7 +2,7 @@ import type { Rule, Finding, FileContext, ProjectContext, Severity } from '../ty
 import type { Node, Program } from '@babel/types'
 import { blankOut, isApiRoute, isLineSuppressed, isScriptFile, isTestFile } from '../utils/patterns.js'
 import { blankNodes, unwrapExpression } from '../utils/ast.js'
-import { callerChecks } from '../utils/auth-calls.js'
+import { asksOf } from '../utils/auth-calls.js'
 import type { Answer } from '../utils/auth-calls.js'
 import { mayServe, serverRoutesOf } from '../utils/server-routes.js'
 import { calledName, readValues } from '../utils/values.js'
@@ -73,7 +73,7 @@ export const missingWebhookVerificationRule: Rule = {
     const modules = project.servers?.modules
     // A handler that asks for a secret or a session isn't open to whoever finds it, and one of the
     // user's own webhook settings is called by whoever signs in
-    const ask = (of: FileContext, code: Node) => callerChecks(of, of.ast!.program, VERIFICATION_PATTERNS, modules)(code)
+    const ask = (of: FileContext, code: Node) => asksOf(of, modules, VERIFICATION_PATTERNS)(code)
 
     if (isApiRoute(file.relativePath) && WEBHOOK_PATH.test(file.relativePath)) {
       handlerLine = file.lines.findIndex(line => /export\s+(async\s+)?function\s+POST\b/.test(line)) + 1 || 1

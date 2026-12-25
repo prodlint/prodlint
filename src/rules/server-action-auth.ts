@@ -1,7 +1,7 @@
 import type { Rule, Finding, FileContext, ProjectContext } from '../types.js'
 import type { CallExpression, MemberExpression, Node, OptionalCallExpression, OptionalMemberExpression, Program } from '@babel/types'
 import { blankNodes, subtreeContains, unwrapExpression, walkAST } from '../utils/ast.js'
-import { callerChecks } from '../utils/auth-calls.js'
+import { asksOf } from '../utils/auth-calls.js'
 import { calledName } from '../utils/values.js'
 import { isApiRoute, isTestFile, nameWords, saysAuth, saysNoAuth } from '../utils/patterns.js'
 
@@ -1330,7 +1330,7 @@ const INSISTS = /^(?:require|assert|ensure|enforce|guard|must|authorize|check|ve
  * every function, or in one that isn't followed from the actions
  */
 function actionsWithoutCheck(file: FileContext, program: Program, open: Node[], project: ProjectContext): Node[] {
-  const asks = callerChecks(file, program, AUTH_PATTERNS, project.servers?.modules)
+  const asks = asksOf(file, project.servers?.modules, AUTH_PATTERNS)
   const names = new Map<Node, string>()
   const functions: Node[] = []
   for (const st of program.body) {

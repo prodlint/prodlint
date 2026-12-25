@@ -70,10 +70,12 @@ describe('time and memory grow with the file', () => {
     ['a workspace that expands to billions', { 'package.json': JSON.stringify({ workspaces: ['{a,b}'.repeat(40)] }) }],
     ['routers that mount each other', { 'app.js': `${EX}app.use('/a', require('./r0'))`, ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`r${i}.js`, `const router = require('express').Router()\n${repeat(12, j => `router.use('/${j}', require('./r${j}'))\n`)}router.post('/x', (req, res) => { db.save() })\nmodule.exports = router`])) }],
   ])('%s', async (_, files) => {
-    const started = performance.now()
+    // The time this process works for it, not the time it takes: a busy machine isn't a slow scan
+    const before = process.cpuUsage()
     await scanFiles({ 'package.json': EXPRESS, ...files })
-    expect(performance.now() - started).toBeLessThan(8000)
-  }, 30_000)
+    const { user, system } = process.cpuUsage(before)
+    expect((user + system) / 1000).toBeLessThan(8000)
+  }, 60_000)
 })
 
 describe('what is outside the project', () => {

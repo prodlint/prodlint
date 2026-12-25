@@ -133,7 +133,7 @@ class Reader {
     if (node.type === 'ConditionalExpression') {
       const [yes, no] = [this.read(node.consequent, at, depth + 1), this.read(node.alternate, at, depth + 1)]
       // SORTS.includes(sort) ? sort : 'id': looked up, if in a way this can't follow
-      const takes = yes.takes === 'value' && values.looksUp(node.test) ? 'name' : yes.takes
+      const takes = yes.takes === 'value' && values.looksUp(node.test, node.consequent) ? 'name' : yes.takes
       return { takes: worst(takes, no.takes), at: yes.at }
     }
     if (node.type === 'LogicalExpression') {
@@ -187,7 +187,11 @@ class Reader {
     if (callee.type === 'Identifier') {
       const own = values.functionOf(callee)
       // What it does, where the file has it
-      if (own) return this.cleans(own) ? nothing : this.unknown(node, at)
+      if (own) {
+        if (this.cleans(own)) return nothing
+        // buildWhere(filters) puts them in quotes itself
+        return this.readReturns(own, at, depth) === 'value' ? { takes: 'value', at: nothing.at } : this.unknown(node, at)
+      }
       if (name === 'String' && node.arguments.length === 1) return this.read(node.arguments[0], at, depth + 1)
       return ESCAPES_SQL.test(name) ? nothing : this.unknown(node, at)
     }

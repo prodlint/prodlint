@@ -87,10 +87,10 @@ function isSampleKey(key: string, after: string): boolean {
 }
 
 // The passwords of a development database and of the docs, none of them worth stealing
-const NO_PASSWORD = /^(?:password|passwd|pass|pwd|secret|postgres|postgresql|mysql|mongo|mongodb|redis|root|admin|user|test|example|changeme|app|dev|local)$/i
+const NO_PASSWORD = /^(?:(?:my|db|user|admin|test)[-_]?(?:password|passwd|pass|pwd)|password|passwd|pass|pwd|secret|postgres|postgresql|mysql|mongo|mongodb|redis|root|admin|user|test|example|changeme|app|dev|local)$/i
 // A password that's a place to put one: <password>, [YOUR-PASSWORD], ****, your_password. All of it:
 // Tr0ub4dor*3x has a * in it too
-const STANDS_FOR_ONE = /^(?:[<[{(%$].*|[*x.#_-]{3,}|(?:(?:your|my|some|the|an?|db|database|insert|enter|here|example|sample|dummy|fake|placeholder|redacted|password|passwd|pass|pwd|secret|user|username|goes|change|me)[-_ ]?){2,})$/i
+const STANDS_FOR_ONE = /^(?:<.*>|\[.*\]|\{.*\}|\(.*\)|\$\(.*\)|\$[A-Z][A-Z\d_]*|%[sdv]|%[A-Z][A-Z\d_]*%|[*x.#_-]{3,}|(?=.*(?:your|some|insert|enter|here|example|sample|dummy|fake|placeholder|redacted|change|goes))(?:(?:your|my|some|the|an?|db|database|insert|enter|here|example|sample|dummy|fake|placeholder|redacted|password|passwd|pass|pwd|secret|user|username|goes|change|me)[-_ ]?){2,8})$/i
 // A database someone runs for others, with a label of its own: cluster0.ab1cd.mongodb.net, and not
 // the docs' cluster0.mongodb.net
 const HOSTED = /[\w-]{4,}\.[\w-]+\.rds\.amazonaws\.com$|\.[a-z\d]{4,8}\.mongodb\.net$|\b[a-z]{16,24}\.supabase\.(?:co|com)$|\.neon\.tech$|\.(?:upstash\.io|psdb\.cloud|cockroachlabs\.cloud|aivencloud\.com|render\.com|rlwy\.net|redis-cloud\.com|redislabs\.com|azure\.com|cloudamqp\.com)$/i

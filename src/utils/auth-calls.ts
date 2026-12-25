@@ -72,6 +72,8 @@ const CALLER = /^(?:user|auth|session|userId|currentUser|account|jwtPayload|sign
 const CARRIES_CALLER = /^(?:(?:req|request|ctx|c|context|event|res)(?:\.(?:state|locals|var|raw))?|locals|Astro\.locals)$/
 const UNAUTHORIZED = /^(?:un-?authori[sz]ed|unauthenticated|not (?:logged|signed) in|(?:log|sign) in (?:first|required)|(?:login|authentication) required)\b/i
 const FORBIDDEN = /^forbidden\b|\baccess denied\b|\bnot (?:allowed|authori[sz]ed|permitted) to\b|\bpermission/i
+// What an `if` in front of a 401 looks at that isn't who's calling
+const NOT_WHO = /^(?:process|e|err|error|ex|exception|cause|reason|r|res|resp|response|result|status|code|statusCode|key|apiKey)$/
 // How many functions deep, each calling the next, a check is followed
 const MAX_CALLS = 40
 
@@ -97,7 +99,11 @@ const propertyNames = (node: Node): string => node.type === 'ObjectExpression' ?
 function saysChecked(node: Node, values: Values): Answer {
   const name = calledName(node)
   const { arguments: args } = node as { arguments: Node[] }
-  if (INSISTS.test(name)) return 'yes'
+  if (INSISTS.test(name)) {
+    if (!/^ensure/.test(name)) return 'yes'
+    // ensureUser(email) makes one, and ensureAccessToken() gets the server's own
+    return /(?:Token|ApiKey|Signature)$/.test(name) || args.some(a => kindOfArgument(a, values) === 'payload') ? 'no' : 'yes'
+  }
   const callee = unwrapExpression((node as { callee: Node }).callee)
   // With the one on record: user.comparePassword(password). validatePassword(password) looks at how long it is
   if (COMPARES_PASSWORD.test(name) && (args.length > 1 || callee.type === 'MemberExpression')) return 'yes'
@@ -123,19 +129,22 @@ function saysChecked(node: Node, values: Values): Answer {
   return /(?:Id|Key)$/.test(name) ? 'maybe' : 'yes'
 }
 
+// The caller's own key for a model, which pays for the call and says nothing of who they are
+const OWN_KEY = /openai|anthropic|claude|gemini|google|groq|mistral|cohere|replicate|elevenlabs|stability|hugging|deepseek|openrouter|azure|provider|model/i
+
 /** Whether an expression reads a secret the caller sends: headers.get('x-api-key'), req.query.secret, req.cookies.token */
 function readsSecret(node: Node): boolean {
   node = unwrapExpression(node)
   if (node.type === 'MemberExpression') {
     const key = node.property.type === 'StringLiteral' ? node.property.value : !node.computed && node.property.type === 'Identifier' ? node.property.name : ''
     const from = unwrapExpression(node.object)
-    if (!SECRET_NAME.test(key) || from.type !== 'MemberExpression' || from.property.type !== 'Identifier') return false
+    if (!SECRET_NAME.test(key) || OWN_KEY.test(key) || from.type !== 'MemberExpression' || from.property.type !== 'Identifier') return false
     return /^(?:headers|query|cookies|signedCookies|body)$/.test(from.property.name) && /^(?:req|request|ctx|c|context|event)$/.test(from.object.type === 'Identifier' ? from.object.name : 'req')
   }
   const name = calledName(node)
   if (name !== 'get' && name !== 'header') return false
   const { callee, arguments: [key] } = node as { callee: Node; arguments: Node[] }
-  return key?.type === 'StringLiteral' && SECRET_NAME.test(key.value) &&
+  return key?.type === 'StringLiteral' && SECRET_NAME.test(key.value) && !OWN_KEY.test(key.value) &&
     subtreeContains(callee, n => n.type === 'Identifier' && /^(?:headers|header|searchParams|cookies|cookieStore|req|request)$/.test(n.name))
 }
 
@@ -147,13 +156,19 @@ const isSecretEnv = (node: Node): boolean => subtreeContains(node, n => n.type =
   SECRET_ENV.test(n.property.name) && /^[A-Z][A-Z\d_]*$/.test(n.property.name))
 
 /** Reads who's calling off the request, which a check in front of the handler put there */
-function usesCaller(node: Node, parent: Node | null): boolean {
+function usesCaller(node: Node, parent: Node | null, values: Values): boolean {
+  // const event = await req.json(): what was sent, whatever it's called
+  const isSet = (from: Node) => {
+    let root = unwrapExpression(from)
+    while (root.type === 'MemberExpression') root = unwrapExpression(root.object)
+    return (values.bindingOf(root)?.values.length ?? 0) > 0
+  }
   if (node.type === 'MemberExpression' && node.property.type === 'Identifier' && !node.computed && CALLER.test(node.property.name)) {
     // Not where it's set
-    return CARRIES_CALLER.test(pathOf(node.object)) && !(parent?.type === 'AssignmentExpression' && parent.left === node)
+    return CARRIES_CALLER.test(pathOf(node.object)) && !isSet(node.object) && !(parent?.type === 'AssignmentExpression' && parent.left === node)
   }
   // const { user } = req
-  if (node.type === 'VariableDeclarator' && node.id.type === 'ObjectPattern' && node.init && CARRIES_CALLER.test(pathOf(node.init))) {
+  if (node.type === 'VariableDeclarator' && node.id.type === 'ObjectPattern' && node.init && CARRIES_CALLER.test(pathOf(node.init)) && !isSet(node.init)) {
     return node.id.properties.some(p => p.type === 'ObjectProperty' && p.key.type === 'Identifier' && CALLER.test(p.key.name))
   }
   // Hono's c.get('user')
@@ -164,12 +179,15 @@ function usesCaller(node: Node, parent: Node | null): boolean {
 /** Reads code for whether it asks who's calling. `depth` is how many functions it was followed through */
 export type Asks = (code: Node, depth?: number) => Answer
 
-const asksByFile = new WeakMap<FileContext, Asks>()
+const NO_MORE: RegExp[] = []
+const asksByFile = new WeakMap<FileContext, Map<RegExp[], Asks>>()
 
-/** The same reader for every rule, once per file */
-export function asksOf(file: FileContext, modules?: Modules): Asks {
-  let asks = asksByFile.get(file)
-  if (!asks) asksByFile.set(file, asks = callerChecks(file, file.ast!.program, [], modules))
+/** The same reader for every rule, once per file and list of patterns (`more`, as callerChecks has it) */
+export function asksOf(file: FileContext, modules?: Modules, more: RegExp[] = NO_MORE): Asks {
+  let readers = asksByFile.get(file)
+  if (!readers) asksByFile.set(file, readers = new Map())
+  let asks = readers.get(more)
+  if (!asks) readers.set(more, asks = callerChecks(file, file.ast!.program, more, modules))
   return asks
 }
 
@@ -180,7 +198,7 @@ export function asksOf(file: FileContext, modules?: Modules): Asks {
  * @param more patterns a rule knows besides AUTH_PATTERNS
  * @param modules the project's other files, for the helpers and the middleware they export
  */
-export function callerChecks(file: FileContext, program: Program, more: RegExp[] = [], modules?: Modules): Asks {
+function callerChecks(file: FileContext, program: Program, more: RegExp[], modules?: Modules): Asks {
   let source: string | undefined
   const patterns = [...AUTH_PATTERNS, ...more]
   const known = new Map<Node, Answer>()
@@ -203,7 +221,7 @@ export function callerChecks(file: FileContext, program: Program, more: RegExp[]
     if (own) return asks(own, depth + 1)
     const imported = modules && values.importedAs(callee)
     const found = imported && modules.find(file.relativePath, imported.source, imported.name)
-    return found && found.file.ast && isCode(found.node) ? asksOf(found.file, modules)(found.node, depth + 1) : undefined
+    return found && found.file.ast && isCode(found.node) ? asksOf(found.file, modules, more)(found.node, depth + 1) : undefined
   }
 
   const read = (code: Node, depth: number): Answer => {
@@ -212,39 +230,48 @@ export function callerChecks(file: FileContext, program: Program, more: RegExp[]
     if (patterns.some(p => p.test(text))) return 'yes'
     const values = readValues(program)
     let best: Answer = 'no'
-    // Names set to a secret the caller sent: const token = searchParams.get('token')
-    const secrets = new Set<string>()
-    const isSecret = (node: Node) => readsSecret(node) || secrets.has(pathOf(node))
+    // Names set to a secret the caller sent: const token = searchParams.get('token'). One in a body is
+    // as often a new password or a key to keep, so it takes more to count
+    const shown = new Set<string>()
+    const sent = new Set<string>()
+    const isShown = (node: Node) => (readsSecret(node) && !isInBody(node)) || shown.has(pathOf(node))
+    const isSent = (node: Node) => isInBody(node) || sent.has(pathOf(node))
     subtreeContains(code, (node, parent) => {
-      if (usesCaller(node, parent)) best = 'yes'
+      if (usesCaller(node, parent, values)) best = 'yes'
       else if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier' && node.init) {
         const value = unwrapExpression(node.init)
-        if (readsSecret(value.type === 'LogicalExpression' ? value.left : value)) secrets.add(node.id.name)
+        const read = value.type === 'LogicalExpression' ? value.left : value
+        if (readsSecret(read)) (isInBody(read) ? sent : shown).add(node.id.name)
       } else if (node.type === 'VariableDeclarator' && node.id.type === 'ObjectPattern' && node.init) {
         // const { secret } = req.query, only to be compared
+        const names = /\.(?:query|headers|cookies)$/.test(pathOf(node.init)) ? shown : sent
         for (const p of node.id.properties) {
-          if (p.type === 'ObjectProperty' && p.key.type === 'Identifier' && p.value.type === 'Identifier' && SECRET_NAME.test(p.key.name)) secrets.add(p.value.name)
+          if (p.type === 'ObjectProperty' && p.key.type === 'Identifier' && p.value.type === 'Identifier' && SECRET_NAME.test(p.key.name)) names.add(p.value.name)
         }
       } else if (node.type === 'BinaryExpression' && /^[!=]==?$/.test(node.operator)) {
-        // secret !== process.env.CRON_SECRET, token === stored.token. if (!token) or token === '' isn't one
-        const [left, right] = [unwrapExpression(node.left), unwrapExpression(node.right)]
+        // secret !== process.env.CRON_SECRET, token === stored.token. Not if (!token), token === '',
+        // process.env.KEY === undefined, nor a password typed twice
+        const sides = [unwrapExpression(node.left), unwrapExpression(node.right)]
         const nothing = (side: Node) => /^(?:Null|String|Numeric|Boolean)Literal$|^UnaryExpression$/.test(side.type) || (side.type === 'Identifier' && side.name === 'undefined')
-        if (isSecretEnv(left) || isSecretEnv(right) || ((isSecret(left) || isSecret(right)) && !nothing(left) && !nothing(right))) best = 'yes'
+        const against = (side: Node) => sides.find(other => other !== side)!
+        if (!sides.some(nothing) && sides.some(side => isSecretEnv(side) || (isShown(side) && !isSent(against(side)) && !values.isTyped(against(side))))) best = 'yes'
       } else if (node.type === 'CallExpression') {
         const called = askCalled(node.callee, depth)
         // What it does, where the project has it, says more than a name that may be about what was sent
         const named = saysChecked(node, values)
-        best = surer(best, called === undefined || named === 'yes' ? surer(named, called ?? 'no') : called)
+        const name = calledName(node)
+        const byName = named === 'yes' && !(called === 'no' && /^ensure/.test(name))
+        best = surer(best, called === undefined || byName ? surer(named, called ?? 'no') : called)
+        const { arguments: args } = node
         // timingSafeEqual(secret, expected), isValidApiKey(key)
-        const compares = COMPARES.test(calledName(node)) && (node.arguments.length > 1 || /key|token|secret|signature/i.test(calledName(node)))
-        if (compares && node.arguments.some(isSecret)) best = 'yes'
-      } else if (parent?.type !== 'BinaryExpression') {
-        if (node.type === 'NumericLiteral' && node.value === 401) best = surer(best, 'likely')
-        // A 403 alone can be a switch: 'disabled in read-only mode'
-        else if (node.type === 'StringLiteral' || node.type === 'TemplateElement') {
-          const said = node.type === 'StringLiteral' ? node.value : node.value.raw
-          best = surer(best, UNAUTHORIZED.test(said) ? 'likely' : said.length < 80 && FORBIDDEN.test(said) ? 'maybe' : 'no')
-        }
+        if (COMPARES.test(name) && (args.length > 1 || /key|token|secret|signature/i.test(name)) && args.some(isShown)) best = 'yes'
+        // safeCompare(password, process.env.ADMIN_PASSWORD), and not validateInput(email, password)
+        if (/compare|equal/i.test(name) && args.some(isSent) && args.some(a => !isSent(a) && !values.isTyped(a))) best = 'yes'
+      } else if ((node.type === 'IfStatement' || node.type === 'ConditionalExpression') && refuses(node)) {
+        if (asksInTest(node.test, values)) best = surer(best, 'likely')
+      } else if (node.type === 'StringLiteral' || node.type === 'TemplateElement') {
+        const said = node.type === 'StringLiteral' ? node.value : node.value.raw
+        if (parent?.type !== 'BinaryExpression' && said.length < 80 && FORBIDDEN.test(said)) best = surer(best, 'maybe')
       }
       if (best === 'no' && readsSecret(node) && !isInBody(node)) best = 'maybe'
       return best === 'yes'
@@ -253,6 +280,34 @@ export function callerChecks(file: FileContext, program: Program, more: RegExp[]
   }
   return asks
 }
+
+/** Whether an `if` turns someone away as not signed in: a 401, or a text that says so */
+function refuses(node: Extract<Node, { type: 'IfStatement' | 'ConditionalExpression' }>): boolean {
+  const says = (branch: Node | null | undefined) => !!branch && subtreeContains(branch, (n, parent) =>
+    parent?.type !== 'BinaryExpression' && ((n.type === 'NumericLiteral' && n.value === 401) || (n.type === 'StringLiteral' && UNAUTHORIZED.test(n.value))))
+  return says(node.consequent) || (node.type === 'ConditionalExpression' && says(node.alternate))
+}
+
+/**
+ * Whether what an `if` looks at can be who's calling. Not what was sent (`if (!userId)` of a body),
+ * a setting of the server's, a header anyone can write, an error or an upstream's status
+ */
+function asksInTest(test: Node, values: Values): boolean {
+  return subtreeContains(test, (node, parent) => {
+    if (node.type !== 'Identifier' || node.name === 'undefined') return false
+    if (parent?.type === 'MemberExpression' && parent.property === node && !parent.computed) return false
+    if (NOT_WHO.test(node.name) || values.isTyped(node)) return false
+    const [set] = values.bindingOf(node)?.values ?? []
+    if (!set) return !(parent?.type === 'MemberExpression' && values.isTyped(parent)) && !REQUEST_NAME.test(node.name)
+    // const user = await db.user.findUnique({ where: { id: body.userId } }) is whoever they say
+    const fromSent = subtreeContains(set.node, n => (n.type === 'Identifier' || n.type === 'MemberExpression') && values.isTyped(n))
+    const fromCaller = subtreeContains(set.node, n => n.type === 'Identifier' && (REQUEST_NAME.test(n.name) || /cookie|session|auth|token|jwt/i.test(n.name)))
+    const readsHeader = /^(?:get|header)$/.test(calledName(set.node)) || pathOf(set.node) !== ''
+    return !readsHeader && !isServerSetting(set.node) && !(fromSent && !fromCaller)
+  })
+}
+
+const isServerSetting = (node: Node): boolean => subtreeContains(node, n => n.type === 'MemberExpression' && pathOf(n).startsWith('process.env'))
 
 /** A function, or one in a wrapper: cache(async () => …), asyncHandler((req, res, next) => …) */
 export const isCode = (node: Node): boolean => /Function|^ObjectMethod$|^CallExpression$/.test(node.type)

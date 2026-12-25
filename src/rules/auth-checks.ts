@@ -103,6 +103,12 @@ const LOCAL_ONLY = /\.listen\s{0,5}\([^)]{0,200}['"`](?:127\.0\.0\.1|localhost|:
 // an account that's there
 const USERS = /^(?:users?|accounts?|members?|customers?|people)$/i
 const HASHES = /^(?:hash|hashSync|hashPassword|encryptPassword|scrypt|scryptSync|pbkdf2|pbkdf2Sync)$/
+const hashes = (code: Node) => subtreeContains(code, n => HASHES.test(calledName(n)))
+// Whoever signs up can't say they're an admin
+const TAKES_ROLE = /\b(?:role|roles|isAdmin|is_admin|permissions?)\b/
+// Often open on purpose, by a word of a server route's path: a checkout before there's an account, a
+// code to sign in with, a form, a counter
+const OFTEN_PUBLIC = /\b(?:checkout|payment intent|otp|one time (?:code|password)|magic link|resend|inquir(?:y|ies)|enquir(?:y|ies)|track(?:ing)?|analytics|page ?views?|shorten|rsvp|survey|poll|vote|quiz|leads?|waitlist|book(?:ing)?|demo request)\b/
 /** `name` is what a router's file is about, for one that's added at '/' */
 const makesUser = (path: string, method: string, name = ''): boolean => method === 'POST' && !/admin|:/i.test(path + name) &&
   USERS.test(path.replace(/\/(?:create|add|new)?\/?$/, '').split('/').pop() || name)
@@ -386,7 +392,8 @@ const RANK = { critical: 2, warning: 1, info: 0 } as const
 /**
  * An Express, Hono, Fastify or Koa app's routes, in whatever file they are. One that changes
  * something with no check in front of it or in its code is critical. It's lowered where there may be
- * one that can't be read: a handler or a router out of sight, or a 401 of its own
+ * one that can't be read: a handler or a router out of sight, a 401 of its own, or a path that's
+ * often open on purpose
  */
 function checkServer(file: FileContext, project: ProjectContext): Finding[] {
   if (!file.ast || isTestFile(file.relativePath) || isScriptFile(file.relativePath) || !mayServe(file.content)) return []
@@ -407,11 +414,12 @@ function checkServer(file: FileContext, project: ProjectContext): Finding[] {
     // app.all('*', (req, res) => res.status(404).json({ … })) answers whatever has no route
     if (route.handler && !effect && route.method === 'ALL') continue
     localOnly ??= LOCAL_ONLY.test(blankNodes(file.content, file.ast.comments ?? []))
-    const outOfSight = !route.handler || route.guard === 'attaches' || maybeGuarded || localOnly || answer === 'likely' || isPublicForm(route.path.replace(/\/$/, '') || routerName(file.relativePath), [route.method]) || DEVELOPMENT_ONLY.test(codeOf(route)) ||
+    const outOfSight = !route.handler || route.guard === 'attaches' || maybeGuarded || localOnly || isPublicForm(route.path.replace(/\/$/, '') || routerName(file.relativePath), [route.method]) || DEVELOPMENT_ONLY.test(codeOf(route)) ||
       EXAMPLE.test(file.relativePath) || /^\/?:_/.test(route.path)
     // POST /users may be how people sign up, and may let anyone in: the code doesn't show which
-    const signUp = makesUser(route.path, route.method, routerName(file.relativePath))
-    open.push({ route, severity: outOfSight ? 'info' : effect && answer === 'no' && !signUp ? 'critical' : 'warning' })
+    const maybePublic = route.method === 'POST' && !/admin/i.test(route.path) && (OFTEN_PUBLIC.test(nameWords(route.path).join(' ').toLowerCase()) ||
+      ((makesUser(route.path, route.method, routerName(file.relativePath)) || (route.handler !== null && !route.path.includes(':') && hashes(route.handler))) && !TAKES_ROLE.test(codeOf(route))))
+    open.push({ route, severity: outOfSight ? 'info' : effect && answer === 'no' && !maybePublic ? 'critical' : 'warning' })
   }
   if (open.length === 0) return []
   const { route, severity } = open.reduce((a, b) => (RANK[b.severity] > RANK[a.severity] ? b : a))
@@ -474,10 +482,10 @@ export const authChecksRule: Rule = {
     const middlewareSkipsRoute = project.hasAuthMiddleware && project.authMiddlewareExcludesApi === true && servedUnderApi(file.relativePath)
     const middlewareAuth = project.hasAuthMiddleware && !middlewareSkipsRoute
     const publicForm = isPublicForm(urlOf(file.relativePath), exposed.map(h => h.method))
-    // The worst of them: one that turns people away with a 401 may do so by a check this can't read
+    // The worst of them. One that turns people away with a 401 may do so by a check this can't read
     const open = TRPC_ROUTE.test(file.content) ? [] : exposed.filter(h => h.local && MUTATION_METHODS.has(h.method))
-    const worst = open.find(h => (h.doubt ?? 'no') === 'no') ?? open.find(h => h.doubt === 'maybe')
-    const signUp = worst !== undefined && open.length === 1 && file.ast ? makesUser(urlOf(file.relativePath), worst.method) && subtreeContains(file.ast.program, n => HASHES.test(calledName(n))) : false
+    const worst = open.find(h => (h.doubt ?? 'no') === 'no') ?? open[0]
+    const signUp = worst !== undefined && open.length === 1 && file.ast ? makesUser(urlOf(file.relativePath), worst.method) && hashes(file.ast.program) && !TAKES_ROLE.test(file.content) : false
 
     // Determine severity based on context
     let severity: 'critical' | 'warning' | 'info'
@@ -489,7 +497,7 @@ export const authChecksRule: Rule = {
       severity = 'info'
     } else if (worst) {
       // Mutation route without any auth middleware — high confidence risk
-      severity = worst.doubt === 'maybe' ? 'warning' : 'critical'
+      severity = (worst.doubt ?? 'no') === 'no' ? 'critical' : 'warning'
     } else {
       // Read-only GET routes without auth are common (public APIs), and a handler
       // whose code is in another file (an import, a tRPC router) may check auth there
