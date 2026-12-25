@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-25
+
 ### Added
 - **Every finding links to its rule's page**: `url` in `--json`, in the MCP `scan` tool's result and in
   the API's findings. The page has why it matters, code it flags and the same code fixed, and with

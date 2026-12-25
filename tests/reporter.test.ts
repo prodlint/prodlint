@@ -17,7 +17,7 @@ function makeFinding(overrides: Partial<Finding> = {}): Finding {
 
 function makeResult(overrides: Partial<ScanResult> = {}): ScanResult {
   return {
-    version: '0.11.0',
+    version: '0.11.1',
     scannedPath: '.',
     filesScanned: 5,
     scanDurationMs: 42,
