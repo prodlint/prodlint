@@ -51,7 +51,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
     leaves what's logged.
 - **Critical findings on code that's fine.** A critical fails CI, and most of them were wrong:
   rules matched the text of a line where what matters is what the code does. On 36,104 files from
-  @@NUM@@
+  356 npm packages, criticals went from 5,102 to 2,792 with everything in this release, and
+  packages with at least one from 172 to 117. In a sample read by hand, out of 439 packages picked
+  without looking at what they'd show, the wrong ones went from 194 to 76 and the real ones from 28
+  to 44, missing imports left out.
   **Scan results will change:** far fewer criticals, some of them warnings now, and higher scores.
   - **`hallucinated-imports`** reported names that can't be packages: `#db`, `bun:sqlite`,
     `cloudflare:workers`, `astro:content`, `virtual:…`, `jsr:…`, `$lib`, `@utils/filePath`. It now
