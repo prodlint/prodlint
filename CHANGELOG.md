@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-25
+
 ### Added
 - **Express, Hono, Fastify and Koa apps are checked.** Only Next.js routes were: an Express app with
   an open `DELETE /api/users/:id` and an unverified Stripe webhook scored 100. `auth-checks`,
