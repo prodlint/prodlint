@@ -2,6 +2,7 @@ import pc from 'picocolors'
 import type { ScanResult, Finding, Rule } from './types.js'
 import { rules } from './rules/index.js'
 import { getVersion } from './utils/version.js'
+import { printable, printablePath } from './utils/printable.js'
 
 const SEVERITY_COLORS = {
   critical: pc.red,
@@ -63,15 +64,15 @@ export function reportPretty(result: ScanResult, opts: ReportOptions = {}): stri
   if (result.findings.length > 0) {
     const grouped = groupByFile(result.findings)
     for (const [file, findings] of grouped) {
-      lines.push(pc.underline(file))
+      lines.push(pc.underline(printablePath(file)))
       for (const f of findings) {
         const color = SEVERITY_COLORS[f.severity]
         const label = SEVERITY_LABELS[f.severity]
         lines.push(
-          `  ${pc.dim(`${f.line}:${f.column}`)}  ${color(label)}  ${f.message}  ${pc.dim(f.ruleId)}`,
+          `  ${pc.dim(`${f.line}:${f.column}`)}  ${color(label)}  ${printable(f.message)}  ${pc.dim(f.ruleId)}`,
         )
         if (f.fix) {
-          lines.push(`  ${pc.dim(`      ↳ ${f.fix}`)}`)
+          lines.push(`  ${pc.dim(`      ↳ ${printable(f.fix)}`)}`)
         }
       }
       lines.push('')
@@ -160,7 +161,7 @@ export function reportSummary(result: ScanResult, opts: ReportOptions = {}): str
       const f = topFindings[i]
       const color = SEVERITY_COLORS[f.severity]
       const label = SEVERITY_LABELS[f.severity]
-      lines.push(`  ${pc.dim(`${i + 1}.`)} ${f.file}:${f.line} ${pc.dim('—')} ${color(label)} ${f.message} ${pc.dim(f.ruleId)}`)
+      lines.push(`  ${pc.dim(`${i + 1}.`)} ${printable(f.file)}:${f.line} ${pc.dim('—')} ${color(label)} ${printable(f.message)} ${pc.dim(f.ruleId)}`)
     }
   }
 

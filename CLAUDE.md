@@ -92,7 +92,15 @@ Project-level rules: `codebase-consistency`, `dead-exports`, `phantom-dependency
 - `isFrameworkSafeMethod(method, frameworks)` — whitelist check
 - `SQL_SAFE_ORMS`, `RATE_LIMIT_FRAMEWORKS` — categorized framework sets
 
+**`src/utils/project-files.ts`** — the scanned project may be hostile, so nothing in it picks what's read outside it:
+- `readProjectFile(root, path)` — read every project file through this, never `readFile`: it refuses a link out of the project, anything but a regular file, and over 1MB
+- `staysInProject(glob)` — drops workspace globs that leave the project. Every `fg()` call also needs `followSymbolicLinks: false`: two links to their own folder never finish without it
+- `isInside(folder, path)` — whether a path is in a folder; also the MCP server's limit, on real paths
+
+**`src/utils/printable.ts`** — `printable()` / `printablePath()` / `clip()`: any text from a repo or a site that a report prints (file names, messages, fixes, headers) goes through these, so a newline can't start a `::error` line in CI and an escape code can't reach the terminal. JSON and SARIF escape it themselves
+
 **`src/utils/middleware-matcher.ts`** — Next.js middleware `config.matcher`:
+- Its regex and the paths it's tried on both come from the repo, so `matchesNone` runs it under `node:vm`'s timeout, the only thing that interrupts a regex. One that runs out counts as unreadable
 - `matcherExcludesApi(content, fileName)` — reads a literal `export const config = { matcher }` and compiles each source as Next.js does (a port of path-to-regexp 6.3.0). True only when no source can reach a path under /api; no matcher or an unreadable one is false. Sets `ProjectContext.authMiddlewareExcludesApi`, which auth-checks uses to stop downgrading `app/api/**` and `pages/api/**`
 - `matcherExcludesPages(content, fileName)` — the mirror: true only when no source can reach a path outside /api, which only a literal start (`/api/…`) can pin; no matcher or an unreadable one is false. Sets `ProjectContext.authMiddlewareExcludesPages`, which server-action-auth uses to keep its warning, since an action is posted to the page that calls it
 
@@ -163,6 +171,9 @@ established standards, scaled to 100. prodlint.com runs a copy of that file
 (`app/lib/web-scanner/checks.ts` in the website repo), and the two have to stay the same apart
 from module syntax and the result type's name, or the site and the CLI score one URL
 differently. `tests/web-scanner-checks.test.ts` pins the weights; change them in both repos.
+A regex over fetched HTML has up to 5 MB of a stranger's text to run on, so keep it linear:
+`countJsonLd` finds each tag first because one regex for the whole tag took minutes. A redirect is
+closed before the next hop, since the deadline and size cap only cover the hop in progress.
 The README's Site Score sample is a real run of `node dist/cli.js --web example.com`. Nothing
 checks it, since it needs the network, so regenerate it when a check's name, weight or
 message changes.
@@ -171,12 +182,13 @@ message changes.
 
 Composite action: installs Node 22, runs `npx -y prodlint@<this release> --json`, parses JSON, posts PR comment via `marocchino/sticky-pull-request-comment`, then fails on critical findings (`fail-on-critical`, default `true`), on a score below `threshold`, or when the scan produced no result. Both third-party actions are SHA-pinned.
 
+- **`npx` runs from an empty folder, never from the scanned repo**, whose `.npmrc` and `node_modules` it would obey: a pull request could run code there or fake a pass. `tests/action-check.test.ts` runs the step's script with a stand-in `npx`.
 - **Pass/fail is decided by `scripts/action-check.cjs`**, which also writes the `score`/`critical` outputs. Tests: `tests/action-check.test.ts`.
 - **The comment never decides the check.** The comment step has `continue-on-error`: a token that can't write to pull requests (no `pull-requests: write`, or a PR from a fork) used to fail the job there and skip "Check results". When it can't post, the report goes to the job summary with a warning.
 
 - **The scanner version is pinned, never `@latest`.** `sync-versions.cjs` bumps the pin and `verify-release.cjs` fails on drift, so pinning the action (`@v1`, a tag, a SHA) pins the code that runs in users' CI.
 - **The comment is built by `scripts/action-comment.cjs`**, not inline `node -e "..."` — bash's double-quote processing once silently stripped the escaper's backslash. File paths and messages come from the scanned repo: they're flattened to one line and rendered as inline code (no autolinks, @-mentions or HTML there). Tests: `tests/action-comment.test.ts`.
-- **CI doesn't run the Action**, so a change to `action.yml` is first exercised by whoever uses it. To try one, add a temporary workflow to a pull request that uses the Action once with `pull-requests: write` and once without, and check the repo out into a subfolder (`with: path: repo`). In this repo's own root, `npx -y prodlint@<the version in package.json>` resolves to the package it's standing in, whose bin isn't built, and the scan exits 127. 0.10.8's comment step was checked that way at `@v1`.
+- **CI doesn't run the Action**, so a change to `action.yml` is first exercised by whoever uses it. To try one, add a temporary workflow to a pull request that uses the Action once with `pull-requests: write` and once without. 0.10.8's comment step was checked that way at `@v1`.
 
 ### Adding a New Rule
 
@@ -221,6 +233,10 @@ Pushing the `vX.Y.Z` tag runs `.github/workflows/release.yml`, which verifies me
 builds, tests, self-scans, publishes **both** `prodlint` and the `prodlint-mcp` launcher
 to npm with provenance, publishes to the **MCP registry**, then force-updates the
 rolling `v1` tag, and creates the GitHub Release from the version's CHANGELOG section.
+
+The `build` job refuses a tag whose commit isn't on master. That catches slips only, since a tag
+push runs the workflow file of the tagged commit. What limits who can release is a repository
+ruleset on `v*.*.*` tags. Don't make it `v*`: that would also block the job that moves `v1`.
 
 It is four jobs, split by privilege — keep it that way:
 - **`build`** (read-only token, no OIDC) runs everything that executes third-party code —

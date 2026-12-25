@@ -4,6 +4,7 @@ import { request as httpRequest, type ClientRequest, type IncomingMessage } from
 import { request as httpsRequest } from "node:https";
 import { BlockList, isIP, type LookupFunction } from "node:net";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
+import { clip, printable } from "../utils/printable.js";
 import { allChecks, type CheckContext, type WebScanResult } from "./checks.js";
 
 export type { WebScanResult, ScanCheck, CheckContext } from "./checks.js";
@@ -155,22 +156,35 @@ export function guardedGet(url: string, timeoutMs: number, lookup: LookupFunctio
     const attempt = (target: URL, redirectsLeft: number) => {
       if ((target.protocol !== "http:" && target.protocol !== "https:") || isPrivateHost(target.hostname)) return finish(null);
       const send = target.protocol === "https:" ? httpsRequest : httpRequest;
-      current = send(target, { agent: false, lookup, headers: { "User-Agent": USER_AGENT, "Accept-Encoding": "gzip, deflate, br" } }, res => {
-        const status = res.statusCode ?? 0;
-        const location = res.headers.location;
-        if (status >= 300 && status < 400 && location) {
-          res.resume();
-          let next: URL;
-          try { next = new URL(location, target); } catch { return finish(null); }
-          return redirectsLeft > 0 ? attempt(next, redirectsLeft - 1) : finish(null);
-        }
-        readBody(res).then(body => finish({ status, headers: flattenHeaders(res), body }), () => finish(null));
-      });
-      current.on("error", () => finish(null));
-      current.end();
+      let req: ClientRequest;
+      try {
+        req = send(target, { agent: false, lookup, headers: { "User-Agent": USER_AGENT, "Accept-Encoding": "gzip, deflate, br" } }, res => {
+          const status = res.statusCode ?? 0;
+          const location = res.headers.location;
+          if (status >= 300 && status < 400 && location) {
+            let next: URL;
+            try { next = new URL(location, target); } catch { return finish(null); }
+            if (redirectsLeft === 0) return finish(null);
+            // Close this hop. Left open, a body that never ends would outlive the deadline and
+            // the size cap, which only cover the hop in progress, and keep the process running.
+            current = undefined;
+            req.destroy();
+            return attempt(next, redirectsLeft - 1);
+          }
+          readBody(res).then(body => finish({ status, headers: flattenHeaders(res), body }), () => finish(null));
+        });
+      } catch {
+        // http://%ff@example.com/ parses as a URL, but the request can't decode its username
+        return finish(null);
+      }
+      current = req;
+      req.on("error", () => { if (current === req) finish(null); });
+      req.end();
     };
 
-    try { attempt(new URL(url), MAX_REDIRECTS); } catch { finish(null); }
+    let start: URL;
+    try { start = new URL(url); } catch { return finish(null); }
+    attempt(start, MAX_REDIRECTS);
   });
 }
 
@@ -210,14 +224,22 @@ export async function runWebScan(targetUrl: string): Promise<WebScanResult> {
     fetchPage(targetUrl),
   ]);
 
-  const ctx: CheckContext = { url: targetUrl, domain, robotsTxt, llmsTxt, aiTxt, tdmRep, agentCard, sitemapXml, httpSigDirectory, ...page };
-  const checks = allChecks.map(fn => fn(ctx));
+  return scoreSite({ url: targetUrl, domain, robotsTxt, llmsTxt, aiTxt, tdmRep, agentCard, sitemapXml, httpSigDirectory, ...page });
+}
+
+// Room for any real header value; the rest of one is noise, or a message to whoever reads it
+const MAX_DETAILS = 200;
+
+/** Run the checks on what was fetched. */
+export function scoreSite(ctx: CheckContext): WebScanResult {
+  // Some details quote the site's headers, and go to a terminal or an AI agent
+  const checks = allChecks.map(fn => fn(ctx)).map(c => ({ ...c, details: c.details && clip(printable(c.details), MAX_DETAILS) }));
   const totalPoints = checks.reduce((s, c) => s + c.points, 0);
   const maxPoints = checks.reduce((s, c) => s + c.maxPoints, 0);
   const overallScore = maxPoints > 0 ? Math.round((totalPoints / maxPoints) * 100) : 0;
 
   return {
-    url: targetUrl, domain, scannedAt: new Date().toISOString(),
+    url: ctx.url, domain: ctx.domain, scannedAt: new Date().toISOString(),
     overallScore, grade: getGrade(overallScore), checks,
     summary: {
       passed: checks.filter(c => c.status === "pass").length,

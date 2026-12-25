@@ -124,12 +124,26 @@ function checkWebMCP(ctx: CheckContext): ScanCheck {
   return make("webmcp", "WebMCP Tools", "WebMCP tools registered for in-browser agents", 5, "high", "emerging", "pass", hasToolname ? `${count} form(s) with toolname attributes.` : "registerTool() usage detected.");
 }
 
+// Counts <script type="application/ld+json"> tags. One regex for the whole tag took minutes on a
+// page that repeats an unclosed one, so this finds each tag first and then reads only that.
+function countJsonLd(html: string): number {
+  const open = /<script/gi;
+  let count = 0;
+  for (let tag = open.exec(html); tag; tag = open.exec(html)) {
+    const end = html.indexOf(">", tag.index);
+    if (end === -1) break;
+    if (/type=["']application\/ld\+json["']/i.test(html.slice(tag.index, end))) count++;
+    open.lastIndex = end;
+  }
+  return count;
+}
+
 function checkStructuredData(ctx: CheckContext): ScanCheck {
   if (!ctx.html) return make("structured_data", "Structured Data", "JSON-LD or Schema.org markup", 12, "medium", "established", "info", "Could not fetch page HTML.");
-  const jsonLd = ctx.html.match(/<script[^>]*type=["']application\/ld\+json["'][^>]*>/gi);
+  const jsonLd = countJsonLd(ctx.html);
   const hasMicrodata = ctx.html.includes("itemscope") && ctx.html.includes("itemtype");
   if (!jsonLd && !hasMicrodata) return make("structured_data", "Structured Data", "JSON-LD or Schema.org markup", 12, "medium", "established", "fail", "No structured data found.");
-  return make("structured_data", "Structured Data", "JSON-LD or Schema.org markup", 12, "medium", "established", "pass", `Found ${(jsonLd?.length || 0) + (hasMicrodata ? 1 : 0)} structured data block(s).`);
+  return make("structured_data", "Structured Data", "JSON-LD or Schema.org markup", 12, "medium", "established", "pass", `Found ${jsonLd + (hasMicrodata ? 1 : 0)} structured data block(s).`);
 }
 
 function checkOpenGraph(ctx: CheckContext): ScanCheck {

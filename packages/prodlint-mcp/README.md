@@ -76,6 +76,10 @@ Scores a deployed site out of 100 on 14 AI-agent readiness checks: robots.txt ru
 
 Returns `url`, `domain`, `score`, `grade`, `summary` (`passed`, `failed`, `warnings`, `totalChecks`) and `checks`, each with `id`, `name`, `status` (`pass`, `fail`, `warn` or `info`), `maturity` (`established` for a settled standard, `emerging` for a draft), `points`, `maxPoints` and `details`.
 
+## Repos you don't trust
+
+The scan only reads the project. But `npx` obeys the `.npmrc` and `node_modules` of the folder it's started in, and those can run code, so don't start this server inside a repo you don't trust. To scan one, start the server in the folder above it and pass its path. `scan` won't follow a link out of the folder it was started in.
+
 ## If it doesn't work
 
 - **"Path must be within the current working directory"**: `scan` only reads inside the directory the server was started in. Start the server from your project, or pass a path under it.

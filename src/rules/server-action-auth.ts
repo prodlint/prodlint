@@ -25,7 +25,7 @@ const AUTH_PATTERNS = [
   /cookies\(\).*auth(?!or(?!i[sz]))/s, // authorize and authorise, not authorName
   // Session lookups, not just any "session" text (a `sessionId` form field isn't auth):
   // verifySession(), getIronSession(), lucia.validateSession(), getServerAuthSession()...
-  /\w*session\w*\s*\(/i,
+  /session\w*\s*\(/i,
   // ...reading a session cookie, or using and guarding a session object
   /cookie\w*\(?\)?\)?\s*\.get\(\s*['"`][\w-]*(?:session|auth|token)/i,
   /\bsession\??\.user(?:Id)?\b/,

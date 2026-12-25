@@ -62,7 +62,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
+          fetch-depth: 0 # with master, for the next step
           persist-credentials: false
+
+      # Catches a tag pushed on a branch, or one whose push to master was refused. It can't stop
+      # someone who means to: this file comes from the tagged commit too. A ruleset that limits
+      # who creates v*.*.* tags does that.
+      - name: Check the tagged commit is on master
+        run: |
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/master; then
+            echo "$RELEASE_TAG isn't on master. Merge it first, then tag the commit on master." >&2
+            exit 1
+          fi
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
