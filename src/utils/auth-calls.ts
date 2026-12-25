@@ -326,7 +326,8 @@ function callerChecks(file: FileContext, program: Program, more: MorePatterns, m
         const answer = called === undefined ? named : named !== 'yes' ? called : called !== 'no' ? 'yes' : /^ensure/.test(name) ? 'no' : 'maybe'
         best = surer(best, answer)
         const { arguments: args } = node
-        // timingSafeEqual(secret, expected), isValidApiKey(key)
+        // timingSafeEqual() is only there to compare a secret, whatever its names are. And isValidApiKey(key)
+        if (name === 'timingSafeEqual') best = 'yes'
         if (COMPARES.test(name) && (args.length > 1 || /key|token|secret|signature/i.test(name)) && args.some(isShown)) best = 'yes'
         // safeCompare(password, process.env.ADMIN_PASSWORD), and not validateInput(email, password)
         if (/compare|equal/i.test(name) && args.some(isSent) && args.some(a => !isSent(a) && !values.isTyped(a))) best = 'yes'
