@@ -275,6 +275,10 @@ describe('what is outside the project', () => {
       symlinkSync(join(dir, 'other'), join(root, 'out'))
       symlinkSync(root, join(dir, 'link'))
       expect([...(await readPackages(join(dir, 'link'))).declaredDependencies]).toEqual(['db'])
+      const { readdir } = projectOnly(join(dir, 'link'))
+      const list = (path: string) => new Promise<string>(done => (readdir as any)(path, (error: Error | null, names: string[]) => done(error ? 'nothing' : names.sort().join())))
+      expect(await list(join(dir, 'link'))).toBe('out,package.json,packages')
+      expect(await list(join(dir, 'link/out'))).toBe('nothing')
     })
   })
 

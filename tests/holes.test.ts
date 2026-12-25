@@ -46,6 +46,8 @@ describe('a hole that something about it once hid', () => {
     ['a value that another handler looked up', 'sql-injection', db("const STATUSES = ['a', 'b']\nexport function patch(status) { if (!STATUSES.includes(status)) return; return go(status) }\nexport function get(status) { return db.query(`SELECT * FROM t WHERE status = '${status}'`) }")],
     ['a condition about something else', 'sql-injection', db("export const f = (tab, userId) => db.query(`SELECT * FROM posts ${tab === 'mine' ? `WHERE author = '${userId}'` : ''}`)")],
     ['a value after a long constant, in quotes', 'sql-injection', db(`const LONG = '${'x'.repeat(1200)}'\nexport const a = (t) => db.query(\`SELECT ${'$'}{LONG} FROM ${'$'}{t}\`)\nexport const b = (id) => db.query(\`SELECT * FROM t WHERE a = '${'$'}{LONG}${'$'}{id}'\`)`)],
+    ['a value in the second row', 'sql-injection', db('export const f = (id) => db.query(`INSERT INTO t (a, b) VALUES (1, 2), (3, ${id})`)')],
+    ['a value in the third row, after a call', 'sql-injection', db('export const f = (id) => db.query(`INSERT INTO t (a) VALUES (NOW()), (LOWER(x)), (${id})`)')],
     ['a pair in a list of pairs', 'sql-injection', db('export const f = (a, b) => db.query(`SELECT * FROM t WHERE (org, id) IN ((${a}, ${b}))`)')],
     // HTML
     ['unescape(), which has escape in it', 'unsafe-html', page('export const P = ({ body }) => <div dangerouslySetInnerHTML={{ __html: _.unescape(body) }} />')],
