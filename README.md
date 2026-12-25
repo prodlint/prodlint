@@ -259,7 +259,9 @@ jobs:
 Posts a score breakdown as a PR comment, and fails the build when the scan finds critical
 issues or the score is below `threshold`. Each release of the action runs its matching
 prodlint version, so pinning the action (`@v1`, a version tag, or a commit SHA) also pins
-the scanner.
+the scanner. The scanner runs from an empty folder, so the scanned repo's `.npmrc` and
+`node_modules` have no say in what runs. If npm needs a private registry on your runner, set
+it with `NPM_CONFIG_REGISTRY` or in the user-level `.npmrc`.
 
 | Input | Default | Description |
 |-------|---------|-------------|
@@ -280,7 +282,10 @@ Upload prodlint results to GitHub's Security tab. The job needs `security-events
 
 ```yaml
 - name: Run prodlint
-  run: npx prodlint --sarif > prodlint.sarif || true
+  run: |
+    REPO="$PWD"
+    cd "$(mktemp -d)"   # so npx doesn't read the pull request's .npmrc
+    npx -y prodlint "$REPO" --sarif > "$REPO/prodlint.sarif" || true
 
 - name: Upload SARIF
   uses: github/codeql-action/upload-sarif@v4
@@ -300,6 +305,18 @@ npx prodlint --baseline-save .prodlint-baseline.json
 # CI only fails on NEW findings
 npx prodlint --baseline .prodlint-baseline.json
 ```
+
+### Scanning Code You Don't Trust
+
+prodlint reads the project and never runs it. But `npx`, like any npm command, obeys the
+`.npmrc` and `node_modules` of the folder you run it in, and those can run code. For a repo you
+don't trust, run it from somewhere else and pass the path:
+
+```bash
+cd "$(mktemp -d)" && npx -y prodlint /path/to/repo
+```
+
+The same goes for the MCP server: don't start it with `npx` inside such a repo.
 
 ## MCP Server
 

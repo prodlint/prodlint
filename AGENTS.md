@@ -120,7 +120,12 @@ jobs:
 Upload findings to GitHub's Security tab (the job needs `security-events: write`):
 
 ```yaml
-- run: npx prodlint --sarif > prodlint.sarif || true   # exit 1 on criticals would skip the upload
+# From an empty folder, so npx doesn't read the pull request's .npmrc.
+# Exit 1 on criticals would skip the upload, hence || true.
+- run: |
+    REPO="$PWD"
+    cd "$(mktemp -d)"
+    npx -y prodlint "$REPO" --sarif > "$REPO/prodlint.sarif" || true
 - uses: github/codeql-action/upload-sarif@v4
   with:
     sarif_file: prodlint.sarif
@@ -183,6 +188,8 @@ src/
     ast.ts          → Babel AST parsing and walking
     patterns.ts     → Regex helpers, comment handling, suppression
     frameworks.ts   → ORM/middleware detection and whitelists
+    project-files.ts → Reading a project's files without leaving it
+    printable.ts    → One-line, escape-free text for reports
   web-scanner/     → Site Score (--web and the scan-web tool)
 tests/
   rules/            → One test file per rule
