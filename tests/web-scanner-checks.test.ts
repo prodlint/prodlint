@@ -81,6 +81,26 @@ describe('Site Score checks', () => {
     expect(full.llms_txt).toMatchObject({ status: 'pass', details: 'llms.txt found with 3 content lines.' })
   })
 
+  it('count JSON-LD blocks, whatever else the tag has', () => {
+    const html = [
+      '<script type="application/ld+json">{}</script>',
+      "<SCRIPT id='x'\n type='application/ld+json' data-y>{}</SCRIPT>",
+      '<script src="/a.js"></script>',
+    ].join('\n')
+    expect(run({ html }).structured_data).toMatchObject({ status: 'pass', details: 'Found 2 structured data block(s).' })
+    expect(run({ html: '<script src="/a.js"></script> type="application/ld+json">' }).structured_data.status).toBe('fail')
+    expect(run({ html: '<div itemscope itemtype="https://schema.org/Person">' }).structured_data.details).toBe('Found 1 structured data block(s).')
+  })
+
+  // 50 KB of this took 41 seconds, and a page may be 5 MB
+  it.each(['<script type="application/ld+json"', '<script', '<script type="'])('read a page that repeats %s in no time', tag => {
+    const html = tag.repeat(Math.floor((2 * 1024 * 1024) / tag.length))
+    const started = Date.now()
+    expect(run({ html }).structured_data.status).toBe('fail')
+    expect(run({ html: html + '>' }).structured_data.status).toBeDefined()
+    expect(Date.now() - started).toBeLessThan(3000)
+  }, 10_000)
+
   it('say how many of the four meta tags a page has', () => {
     const three = '<meta property="og:title" content="t"><meta property="og:description" content="d"><meta name="description" content="d">'
     expect(run({ html: three }).opengraph).toMatchObject({ status: 'pass', details: 'Found 3/4 key meta tags.' })
