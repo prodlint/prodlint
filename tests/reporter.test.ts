@@ -153,6 +153,29 @@ describe('reportPretty', () => {
   })
 })
 
+// File names and import names come from the scanned repo. GitHub Actions runs a line that starts
+// with ::error or ::add-mask as a command.
+describe('text from the scanned repo', () => {
+  const finding = makeFinding({
+    severity: 'critical',
+    file: '::error::a\n::warning::b.ts',
+    message: 'Package "y\n::error file=app.js::forged\u001b[2J" is imported',
+    fix: 'npm install y\n::stop-commands::x',
+  })
+  const result = makeResult({ findings: [finding], summary: { critical: 1, warning: 0, info: 0 } })
+
+  it.each([['pretty', reportPretty], ['summary', reportSummary]])('stays on its line in the %s report', (_, report) => {
+    const output = report(result)
+    expect(output).toContain('Package "y\\n::error file=app.js::forged\\u001b[2J" is imported')
+    expect(output).not.toContain('\u001b[2J')
+    expect(output.split('\n').filter(line => line.replace(/\u001b\[\d+m/g, '').trimStart().startsWith('::'))).toEqual([])
+  })
+
+  it('is kept as it is in JSON, which escapes it', () => {
+    expect(JSON.parse(reportJson(result)).findings[0].file).toBe(finding.file)
+  })
+})
+
 describe('reportSarif', () => {
   it('produces valid SARIF 2.1.0 structure', () => {
     const result = makeResult()

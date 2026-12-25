@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm'
 import type { Node } from '@babel/types'
 import { parseFile } from './ast.js'
 
@@ -13,8 +14,22 @@ export function matcherExcludesApi(content: string, fileName: string): boolean {
   if (!sources || sources.length === 0) return false
   return sources.every(source => {
     const matcher = compile(source)
-    return matcher !== null && !matcher.patterns.some(namesApi) && !apiPaths(matcher.literals).some(path => matcher.regexp.test(path))
+    return matcher !== null && !matcher.patterns.some(namesApi) && matchesNone(matcher.regexp, apiPaths(matcher.literals))
   })
+}
+
+// Far more than any real matcher needs: they take microseconds
+const MATCH_BUDGET_MS = 250
+
+// Whether the regex matches none of the paths. The regex and the paths both come from the
+// scanned repo, and one like ([^!](?:[^!]+)+!) can backtrack for years, so this runs under vm's
+// timeout, the only one that interrupts a regex. One that runs out can't be read: false.
+function matchesNone(regexp: RegExp, paths: string[]): boolean {
+  try {
+    return runInNewContext('test()', { test: () => !paths.some(path => regexp.test(path)) }, { timeout: MATCH_BUDGET_MS })
+  } catch {
+    return false
+  }
 }
 
 /**

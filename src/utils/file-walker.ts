@@ -1,10 +1,10 @@
 import fg from 'fast-glob'
-import { readFile, stat, realpath } from 'node:fs/promises'
-import { resolve, extname, basename, sep } from 'node:path'
+import { resolve, extname, basename } from 'node:path'
 import { buildCommentMap, blankOut } from './patterns.js'
 import { parseFile } from './ast.js'
 import { DEPENDENCY_TO_FRAMEWORK, RATE_LIMIT_FRAMEWORKS } from './frameworks.js'
 import { matcherExcludesApi, matcherExcludesPages } from './middleware-matcher.js'
+import { readProjectFile, staysInProject } from './project-files.js'
 import type { FileContext, ProjectContext } from '../types.js'
 
 const DEFAULT_IGNORES = [
@@ -30,8 +30,6 @@ const SCAN_EXTENSIONS = [
 ]
 
 const AST_EXTENSIONS = new Set(['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs'])
-
-const MAX_FILE_SIZE = 1024 * 1024 // 1MB
 
 // Next.js runs middleware from the app root or src/. Next.js 16 renamed the file to proxy.
 const MIDDLEWARE_FILES = [
@@ -82,17 +80,8 @@ export async function readFileContext(
 ): Promise<FileContext | null> {
   try {
     const absolutePath = resolve(root, relativePath)
-
-    // Verify the resolved path stays within the project root
-    const realRoot = await realpath(root)
-    const realFile = await realpath(absolutePath)
-    if (!realFile.startsWith(realRoot + sep) && realFile !== realRoot) return null
-
-    // Skip files over 1MB
-    const fileStats = await stat(absolutePath)
-    if (fileStats.size > MAX_FILE_SIZE) return null
-
-    const content = await readFile(absolutePath, 'utf-8')
+    // Skips a file over 1MB, and one that a link puts outside the project
+    const content = await readProjectFile(root, relativePath)
     const lines = content.split(/\r?\n|\r/)
     const rawExt = extname(relativePath).slice(1) // remove leading dot
     // Dotenv files (.env, .env.local, ...) have no real extension: extname() gives '' or 'local'
@@ -140,7 +129,7 @@ async function getWorkspacePatterns(root: string, packageJson: Record<string, un
 
   // pnpm: pnpm-workspace.yaml
   try {
-    const raw = await readFile(resolve(root, 'pnpm-workspace.yaml'), 'utf-8')
+    const raw = await readProjectFile(root, 'pnpm-workspace.yaml')
     let inPackages = false
     for (const line of raw.split(/\r?\n/)) {
       const trimmed = line.trim()
@@ -169,18 +158,19 @@ async function getWorkspacePatterns(root: string, packageJson: Record<string, un
  */
 async function collectWorkspaceDependencies(root: string, patterns: string[]): Promise<Set<string>> {
   const deps = new Set<string>()
-  const globPatterns = patterns.map(p => `${p}/package.json`)
+  const globPatterns = patterns.filter(staysInProject).map(p => `${p}/package.json`)
 
   try {
     const pkgFiles = await fg(globPatterns, {
       cwd: root,
       absolute: false,
       ignore: ['**/node_modules/**'],
+      followSymbolicLinks: false,
     })
 
     for (const pkgFile of pkgFiles) {
       try {
-        const raw = await readFile(resolve(root, pkgFile), 'utf-8')
+        const raw = await readProjectFile(root, pkgFile)
         const pkg = JSON.parse(raw)
         // Add workspace package name (importable by other workspace packages)
         if (pkg.name) deps.add(pkg.name)
@@ -216,11 +206,13 @@ async function collectNestedPackageDependencies(root: string): Promise<Set<strin
       cwd: root,
       absolute: false,
       ignore: ['**/node_modules/**', 'package.json'],
+      // Two links to their own folder double the paths at every level, which never ends
+      followSymbolicLinks: false,
     })
 
     for (const pkgFile of pkgFiles) {
       try {
-        const raw = await readFile(resolve(root, pkgFile), 'utf-8')
+        const raw = await readProjectFile(root, pkgFile)
         const pkg = JSON.parse(raw)
         if (pkg.name) deps.add(pkg.name)
         for (const key of ['dependencies', 'devDependencies', 'peerDependencies']) {
@@ -259,7 +251,7 @@ export async function buildProjectContext(
 
   // Read package.json
   try {
-    const raw = await readFile(resolve(root, 'package.json'), 'utf-8')
+    const raw = await readProjectFile(root, 'package.json')
     packageJson = JSON.parse(raw)
     const deps = {
       ...(packageJson?.dependencies as Record<string, string> ?? {}),
@@ -304,7 +296,7 @@ export async function buildProjectContext(
 
   // Read tsconfig.json to extract path aliases
   try {
-    const raw = await readFile(resolve(root, 'tsconfig.json'), 'utf-8')
+    const raw = await readProjectFile(root, 'tsconfig.json')
     // Strip single-line comments (tsconfig allows them)
     const stripped = raw.replace(/\/\/.*$/gm, '')
     const tsconfig = JSON.parse(stripped)
@@ -325,7 +317,7 @@ export async function buildProjectContext(
   for (const name of MIDDLEWARE_FILES) {
     let content: string
     try {
-      content = await readFile(resolve(root, name), 'utf-8')
+      content = await readProjectFile(root, name)
     } catch {
       continue // File doesn't exist
     }
@@ -342,7 +334,7 @@ export async function buildProjectContext(
 
   // Read .gitignore
   try {
-    gitignoreContent = await readFile(resolve(root, '.gitignore'), 'utf-8')
+    gitignoreContent = await readProjectFile(root, '.gitignore')
     envInGitignore = /^\.env$/m.test(gitignoreContent) ||
       /^\.env\*$/m.test(gitignoreContent) ||
       /^\.env\.\*$/m.test(gitignoreContent) ||
