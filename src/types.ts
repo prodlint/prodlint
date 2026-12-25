@@ -46,6 +46,10 @@ export interface ProjectContext {
   tsconfigs?: Map<string, TsconfigScope>
   /** The import prefixes a bundler's config gives a folder: resolve.alias of Vite or webpack */
   bundlerAliases?: Set<string>
+  /** A package.json declares a server framework: Express, Hono, Fastify, Koa… */
+  servesRoutes?: boolean
+  /** A file puts a login check in front of a server's routes, which may be routers of other files */
+  guardsRouters?: boolean
   hasAuthMiddleware: boolean
   /** The auth middleware's `config.matcher` keeps it off /api, so it doesn't cover API routes */
   authMiddlewareExcludesApi?: boolean

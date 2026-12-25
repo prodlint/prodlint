@@ -103,7 +103,14 @@ Project-level rules: `codebase-consistency`, `dead-exports`, `phantom-dependency
 
 **`src/utils/values.ts`** — what a value in a file can hold, for rules that would otherwise see a `${}` and guess:
 - `readValues(program)` — `isConstant` (literals all through, `const`s followed; not a list something could add to), `isNumber`, `isRequest` (`req.query.x`, or a name set to it or taken out of it), `importOf`, `bindingOf`. Each name is read once: names made of names double the work at every step otherwise
+- `comesFromRequest(node)` — looser than `isRequest`, for where a schema doesn't help (a URL, a path): what `.parse()` returns, a page's `searchParams`, `file.name`, a template with one in it. A parameter that's just called `params` isn't one
 - `isConstantName(node)` — `TABLE_NAME`, `TABLES.users`, `process.env.X`. Not `row.ID`: a property in capitals is the row's
+
+**`src/utils/auth-calls.ts`** — whether code asks who's calling:
+- `callerChecks(file, program)` — a function that answers it for one handler or action, itself or through the file's own functions, comments left out. Never test a whole file's text for this: `// TODO: add auth()` and the handler next door both pass
+- `guards(middleware)` — what middleware in front of a route does, by its name: `checks`, `attaches` (a session store, `clerkMiddleware()`: finds out who, stops no one) or `nothing` (`authLimiter`, `authRoutes`)
+
+**`src/utils/server-routes.ts`** — `readServerRoutes(program, asks, served)`: the routes of an Express, Hono, Fastify, Koa or similar app with the guard in front of each, in order: a check covers what's added to the same app after it. `ProjectContext.guardsRouters` says another file guards its routers, which lowers an open route to info. `mayServe(content)` is the cheap test to run first. An API client's `api.post('/users', data)` isn't a route: the receiver has to come from a server package, or be a parameter called `app`
 
 **`src/utils/sql.ts`** — `readSqlStrings(program)` says what the SQL on a line takes in: a `value` (critical), a `name` or piece of SQL (warning) or `nothing`. The line patterns still decide what's looked at, so it can only lower a finding. `tests/utils/sql.test.ts` lists injections that must stay a `value`: add to it before widening what counts as harmless. `q` was once taken for a list of placeholders, and it's what a search box is called
 

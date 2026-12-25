@@ -192,6 +192,8 @@ src/
     frameworks.ts   → ORM/middleware detection and whitelists
     package-scope.ts → Which package a file is in, and that package's frameworks
     values.ts       → What a value can hold: a constant, a number, request input
+    auth-calls.ts   → Whether code asks who's calling
+    server-routes.ts → Routes of Express, Hono, Fastify and Koa apps
     sql.ts          → What a string of SQL takes in
     bundler-aliases.ts → Import aliases from bundler configs
     project-files.ts → Reading a project's files without leaving it

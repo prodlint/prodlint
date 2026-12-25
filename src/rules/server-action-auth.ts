@@ -1,6 +1,8 @@
 import type { Rule, Finding, FileContext, ProjectContext } from '../types.js'
 import type { CallExpression, MemberExpression, Node, OptionalCallExpression, OptionalMemberExpression, Program } from '@babel/types'
-import { subtreeContains, unwrapExpression, walkAST } from '../utils/ast.js'
+import { blankNodes, subtreeContains, unwrapExpression, walkAST } from '../utils/ast.js'
+import { callerChecks } from '../utils/auth-calls.js'
+import { calledName } from '../utils/values.js'
 import { isApiRoute, isTestFile, nameWords, saysAuth, saysNoAuth } from '../utils/patterns.js'
 
 // The directive starts a line (file top or function body); "use server" inside a string,
@@ -205,20 +207,6 @@ function readExports(program: Program, imports: Map<string, Import>): Exports {
     }
   }
   return { checked, guests, open, others }
-}
-
-// The source with these nodes' code blanked out, keeping offsets
-function blankNodes(content: string, nodes: { start?: number | null; end?: number | null }[]): string {
-  const ranges = nodes.filter(n => typeof n.start === 'number' && typeof n.end === 'number').sort((a, b) => a.start! - b.start!)
-  let code = ''
-  let at = 0
-  for (const { start, end } of ranges) {
-    if (end! <= at) continue
-    const from = Math.max(start!, at)
-    code += content.slice(at, from) + ' '.repeat(end! - from)
-    at = end!
-  }
-  return code + content.slice(at)
 }
 
 // The text check this rule started as: these methods, and SQL words. A file Babel can't parse is
@@ -1329,6 +1317,46 @@ function readCalls(program: Program, imports: Map<string, Import>) {
   }
 }
 
+// Any call that insists on something, for an action next to ones that check the user: what a
+// project calls its own check (requireProfile, assertTrainer) can't all be known
+// Proven by a token or a code that was mailed: resetPassword(token, …), verifyLoginOtp(code)
+const PROVEN_BY_TOKEN = /\b(?:(?:reset|recover) ?(?:password)|password ?reset|(?:verify|confirm|resend) (?:\w+ )?(?:email|otp|code|token|login))\b/i
+const INSISTS = /^(?:require|assert|ensure|enforce|guard|must|authorize|check|verify)[A-Z]/
+
+/**
+ * The exported actions of a file that check nobody, where others in it do. Only ones the file
+ * shows whole: one with a name that's public by design (signUp, submitContact), one that insists on
+ * something, and one whose code isn't here are taken for checked. All are when the check is outside
+ * every function, or in one that isn't followed from the actions
+ */
+function actionsWithoutCheck(file: FileContext, program: Program, open: Node[]): Node[] {
+  const asks = callerChecks(file, program, AUTH_PATTERNS)
+  const names = new Map<Node, string>()
+  const functions: Node[] = []
+  for (const st of program.body) {
+    const decl = st.type === 'ExportNamedDeclaration' || st.type === 'ExportDefaultDeclaration' ? st.declaration : st
+    if (decl?.type === 'FunctionDeclaration' && decl.id) {
+      names.set(decl, decl.id.name)
+      functions.push(st)
+    }
+    if (decl?.type !== 'VariableDeclaration') continue
+    for (const d of decl.declarations) {
+      if (d.id.type !== 'Identifier' || !d.init) continue
+      names.set(d.init, d.id.name)
+      names.set(unwrapExpression(d.init), d.id.name)
+      // Not a client the actions are built on: a check in that is all of theirs
+      if (st.type !== 'VariableDeclaration' || /Function/.test(unwrapExpression(d.init).type)) functions.push(d.init)
+    }
+  }
+  const around = blankNodes(file.content, [...(file.ast?.comments ?? []), ...functions, ...program.body.filter(st => st.type === 'ImportDeclaration')])
+  if (AUTH_PATTERNS.some(p => p.test(around))) return []
+  return open.filter((action) => {
+    const name = names.get(action)
+    if (!name || saysPublicByDesign(name) || saysAuthFlow(name) || PROVEN_BY_TOKEN.test(nameWords(name).join(' ')) || asks(action)) return false
+    return !subtreeContains(action, n => INSISTS.test(calledName(n)))
+  })
+}
+
 export const serverActionAuthRule: Rule = {
   id: 'server-action-auth',
   name: 'Server Action Without Auth',
@@ -1346,13 +1374,22 @@ export const serverActionAuthRule: Rule = {
 
     // Check for any auth pattern
     const hasAuth = AUTH_PATTERNS.some(p => p.test(source))
-    if (hasAuth) return []
+    if (hasAuth && !file.ast) return []
 
     // Check if path suggests public actions: they need no check on a write
     const publicPath = PUBLIC_ACTION_NAMES.some(p => p.test(file.relativePath))
 
     const imports = file.ast ? readImports(file.ast.program) : new Map<string, Import>()
-    const { checked, guests, open, others }: Exports = file.ast ? readExports(file.ast.program, imports) : { checked: [], guests: [], open: [], others: 0 }
+    const found: Exports = file.ast ? readExports(file.ast.program, imports) : { checked: [], guests: [], open: [], others: 0 }
+    const { guests, others } = found
+    let { checked, open } = found
+    // A check in the file is that of the actions that make it, not of one next to them
+    if (hasAuth && file.ast) {
+      const unchecked = actionsWithoutCheck(file, file.ast.program, open)
+      if (unchecked.length === 0) return []
+      checked = [...checked, ...open.filter(action => !unchecked.includes(action))]
+      open = unchecked
+    }
 
     // Actions built on an auth-checking client are covered. Next to other exports, their code
     // doesn't count as a mutation, and neither does the code of one that's public by design, or of

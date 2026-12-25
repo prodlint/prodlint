@@ -30,7 +30,16 @@ export interface Values {
   isNumber(node: Node): boolean
   /** Whether it's request input, or a name set to it: const { sort } = req.query */
   isRequest(node: Node): boolean
+  /**
+   * The same, more freely, for where a schema's check doesn't help: what a .parse() returns of it,
+   * a property of a parsed body, a page's searchParams, a route's params, an uploaded file's name,
+   * and a template or a + that has one of those in it
+   */
+  comesFromRequest(node: Node): boolean
 }
+
+// One per file, however many rules ask
+const valuesByFile = new WeakMap<Node, Values>()
 
 const isCall = (node: Node) => node.type === 'CallExpression' || node.type === 'OptionalCallExpression'
 
@@ -45,10 +54,20 @@ export function calledName(node: Node): string {
 }
 
 export function readValues(program: Node): Values {
+  let values = valuesByFile.get(program)
+  if (!values) valuesByFile.set(program, values = valuesOf(program))
+  return values
+}
+
+function valuesOf(program: Node): Values {
   const bound = bindNames(program)
   const imports = new Map<Binding, string>()
   // Destructured from the request: const { sort } = req.query
   const fromRequest = new Set<Binding>()
+  // What Next.js hands a page and a route: async function Page({ searchParams, params })
+  const pageProps = new Set<Binding>()
+  // What each name taken out of an object was taken from
+  const takenFrom = new Map<Binding, Node>()
   // What a callback is handed for each element of a list: map((_, i) => `$${i + 1}`)
   const indexes = new Set<Binding>()
 
@@ -70,16 +89,29 @@ export function readValues(program: Node): Values {
         if (binding) changed.add(binding)
       }
     }
+    if ('params' in node && 'body' in node) {
+      for (const param of node.params as Node[]) {
+        if (param.type !== 'ObjectPattern') continue
+        for (const p of param.properties) {
+          if (p.type !== 'ObjectProperty' || p.key.type !== 'Identifier' || !/^(?:searchParams|params)$/.test(p.key.name)) continue
+          const binding = bound.get(p.value)
+          if (binding) pageProps.add(binding)
+        }
+      }
+    }
     if (node.type === 'ImportDeclaration') {
       for (const { local } of node.specifiers) {
         const binding = bound.get(local)
         if (binding) imports.set(binding, node.source.value)
       }
-    } else if (node.type === 'VariableDeclarator' && node.id.type === 'ObjectPattern' && node.init && isRequestObject(unwrapExpression(node.init))) {
+    } else if (node.type === 'VariableDeclarator' && node.id.type === 'ObjectPattern' && node.init) {
+      const request = isRequestObject(unwrapExpression(node.init))
       for (const property of node.id.properties) {
         const name = property.type === 'ObjectProperty' ? (property.value.type === 'AssignmentPattern' ? property.value.left : property.value) : property.argument
         const binding = bound.get(name)
-        if (binding) fromRequest.add(binding)
+        if (!binding) continue
+        takenFrom.set(binding, node.init)
+        if (request) fromRequest.add(binding)
       }
     } else if (/^(?:map|flatMap)$/.test(calledName(node))) {
       const callback = (node as { arguments?: Node[] }).arguments?.[0]
@@ -98,7 +130,7 @@ export function readValues(program: Node): Values {
   // What each name turned out to hold. Without this, constants made of constants (b = a + a,
   // c = b + b…) are read twice as often at every step. A name being read is false until it's known,
   // which ends one that leads back to itself
-  const known = { constant: new Map<Binding, boolean>(), number: new Map<Binding, boolean>(), request: new Map<Binding, boolean>() }
+  const known = { constant: new Map<Binding, boolean>(), number: new Map<Binding, boolean>(), request: new Map<Binding, boolean>(), comes: new Map<Binding, boolean>(), holds: new Map<Binding, boolean>() }
   const once = (question: keyof typeof known, binding: Binding, answer: () => boolean): boolean => {
     const answers = known[question]
     const before = answers.get(binding)
@@ -118,6 +150,7 @@ export function readValues(program: Node): Values {
     isConstant: node => constant(node, 0),
     isNumber: node => number(node, 0),
     isRequest: node => request(node, 0),
+    comesFromRequest: node => comesFrom(node, 0),
   }
   return values
 
@@ -201,6 +234,59 @@ export function readValues(program: Node): Values {
     }
   }
 
+  // Whether an object has the request's own values in it
+  function holdsRequest(node: Node, depth: number): boolean {
+    if (depth > MAX_DEPTH) return false
+    node = unwrapExpression(node)
+    if (isRequestObject(node)) return true
+    if (node.type === 'Identifier') {
+      const binding = bound.get(node)
+      if (binding && pageProps.has(binding)) return true
+      return binding !== undefined && once('holds', binding, () =>
+        [...binding.values.map(value => value.node), ...(takenFrom.has(binding) ? [takenFrom.get(binding)!] : [])]
+          .some(from => holdsRequest(from, depth + 1) || comesFrom(from, depth + 1)))
+    }
+    if (isCall(node)) {
+      // schema.parse(body), Object.fromEntries(formData)
+      if (/^(?:parse|safeParse|parseAsync|safeParseAsync|validate|validateSync|fromEntries)$/.test(calledName(node))) {
+        return (node as { arguments: Node[] }).arguments.some(a => holdsRequest(a, depth + 1))
+      }
+      return /^(?:formData|json|parseBody|param|query)$/.test(calledName(node)) && REQUEST_ROOT.test(rootOf(node))
+    }
+    if (node.type !== 'MemberExpression' && node.type !== 'OptionalMemberExpression') return false
+    // props.searchParams, context.params
+    if (node.property.type === 'Identifier' && /^(?:searchParams|params)$/.test(node.property.name) && node.object.type === 'Identifier' && /^(?:props|context|ctx)$/.test(node.object.name)) return true
+    return holdsRequest(node.object, depth + 1)
+  }
+
+  function comesFrom(node: Node, depth: number): boolean {
+    if (depth > MAX_DEPTH) return false
+    node = unwrapExpression(node)
+    if (request(node, depth)) return true
+    switch (node.type) {
+      case 'MemberExpression': case 'OptionalMemberExpression':
+        return !(node.property.type === 'Identifier' && /^(?:length|size|type)$/.test(node.property.name)) && holdsRequest(node.object, depth + 1)
+      case 'TemplateLiteral': return node.expressions.some(e => comesFrom(e, depth + 1))
+      case 'BinaryExpression': return node.operator === '+' && (comesFrom(node.left, depth + 1) || comesFrom(node.right, depth + 1))
+      case 'LogicalExpression': return comesFrom(node.left, depth + 1) || comesFrom(node.right, depth + 1)
+      case 'Identifier': {
+        const binding = bound.get(node)
+        return binding !== undefined && once('comes', binding, () =>
+          binding.values.some(value => comesFrom(value.node, depth + 1)) || (takenFrom.has(binding) && holdsRequest(takenFrom.get(binding)!, depth + 1)))
+      }
+      case 'CallExpression': case 'OptionalCallExpression': {
+        const callee = unwrapExpression(node.callee)
+        const name = calledName(node)
+        if (callee.type !== 'MemberExpression' && callee.type !== 'OptionalMemberExpression') return name === 'String' && node.arguments.length > 0 && comesFrom(node.arguments[0], depth + 1)
+        // Hono's c.req.query('url') and c.req.param('id'); form.get('file')
+        if (/^(?:query|param)$/.test(name) && REQUEST_ROOT.test(rootOf(node))) return true
+        if (/^(?:get|getAll)$/.test(name)) return holdsRequest(callee.object, depth + 1)
+        return KEEPS_CONSTANT.test(name) && !/^replace/.test(name) && comesFrom(callee.object, depth + 1)
+      }
+      default: return false
+    }
+  }
+
   function request(node: Node, depth: number): boolean {
     if (depth > MAX_DEPTH) return false
     node = unwrapExpression(node)
@@ -245,6 +331,18 @@ function isRequestObject(node: Node): boolean {
   if (node.type !== 'CallExpression' || node.callee.type !== 'MemberExpression') return false
   const { object } = node.callee
   return object.type === 'Identifier' && /^req(?:uest)?$/.test(object.name) && calledName(node) === 'json'
+}
+
+const REQUEST_ROOT = /^(?:req|request|c|ctx|context|event)$/
+
+/** The name a chain starts from: c.req.query('x') → c */
+function rootOf(node: Node): string {
+  for (;;) {
+    node = unwrapExpression(node)
+    if (node.type === 'CallExpression' || node.type === 'OptionalCallExpression') node = node.callee
+    else if (node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression') node = node.object
+    else return node.type === 'Identifier' ? node.name : ''
+  }
 }
 
 /**

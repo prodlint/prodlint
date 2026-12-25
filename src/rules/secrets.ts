@@ -18,7 +18,18 @@ function nameJwt(token: string): string | null {
   return 'JWT'
 }
 
+/**
+ * Whether the value of an assignment looks generated, and isn't a name, a path or a sentence:
+ * 'k8s9d7f6g5h4j3k2l1qp', not 'your-api-key-goes-here', 'OPENAI_API_KEY' or 'users.settings.apiKey'
+ */
+function isGenerated(assignment: string): boolean {
+  const value = /['"]([\w+/=.-]{20,})['"]$/.exec(assignment)?.[1] ?? ''
+  if (/^[A-Z][A-Z\d_]*$/.test(value) || /[a-z]{7,}/i.test(value.replace(/[A-F\d]{16,}/gi, ''))) return false
+  return (value.match(/\d/g)?.length ?? 0) >= 4 && /[a-z]/i.test(value)
+}
+
 const PRIVATE_KEY = 'private key'
+const ASSIGNED = 'secret in an assignment'
 const CONNECTION_STRING = 'database connection string with credentials'
 
 const SECRET_PATTERNS: {
@@ -38,6 +49,11 @@ const SECRET_PATTERNS: {
   { name: 'GitHub token', pattern: /gh[ps]_[A-Za-z0-9_]{36,}/ },
   { name: 'GitHub fine-grained token', pattern: /github_pat_[A-Za-z0-9_]{22,}/ },
   { name: 'Generic API key assignment', pattern: /(?:api_key|apikey|api_secret|secret_key|private_key)\s*[=:]\s*['"][a-zA-Z0-9_\-]{20,}['"]/ },
+  { name: 'OpenRouter API key', pattern: /sk-or-v1-[a-f0-9]{40,}/ },
+  { name: 'Resend API key', pattern: /\bre_[A-Za-z0-9]{8}_[A-Za-z0-9]{20,}/ },
+  { name: 'webhook signing secret', pattern: /\bwhsec_[A-Za-z0-9+/]{24,}/ },
+  { name: 'Stripe restricted key', pattern: /\brk_live_[A-Za-z0-9]{20,}/ },
+  { name: 'xAI API key', pattern: /\bxai-[A-Za-z0-9]{40,}/ },
   { name: 'SendGrid API key', pattern: /SG\.[a-zA-Z0-9_-]{22}\.[a-zA-Z0-9_-]{43}/ },
   // Cloud / platform keys
   { name: 'Google API key', pattern: /AIza[0-9A-Za-z_\-]{35}/ },
@@ -53,6 +69,9 @@ const SECRET_PATTERNS: {
   // Structural / high-signal
   { name: PRIVATE_KEY, pattern: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----/ },
   { name: CONNECTION_STRING, pattern: /(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?):\/\/[^\s:@/]+:[^\s@/]{3,}@/ },
+  // The names a config gives a secret, camelCase or not, on a value that looks generated: letters and
+  // digits, no words in it (isGenerated)
+  { name: ASSIGNED, pattern: /(?:api[-_]?key|api[-_]?secret|secret[-_]?key|private[-_]?key|jwt[-_]?secret|auth[-_]?secret|session[-_]?secret|client[-_]?secret|access[-_]?token|encryption[-_]?key|signing[-_]?key)['"]?\s*[=:]\s*['"][\w+/=.-]{20,}['"]/i, nameMatch: match => (isGenerated(match) ? ASSIGNED : null) },
 ]
 
 // What a key in the docs says about itself: AKIAIOSFODNN7EXAMPLE, sb_secret_placeholder_do_not_use
@@ -97,9 +116,11 @@ export const secretsRule: Rule = {
   description: 'Detects hardcoded API keys, tokens, and credentials in source code',
   category: 'security',
   severity: 'critical',
-  fileExtensions: ['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'json'],
+  // 'env' is what the scanner calls dotenv files. Only the ones made to be committed are read
+  fileExtensions: ['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'json', 'env'],
 
   check(file: FileContext, _project: ProjectContext): Finding[] {
+    if (file.ext === 'env' && !/\.(?:example|sample|template|dist|defaults?)$/.test(file.relativePath)) return []
     const findings: Finding[] = []
     const inTest = isTestFile(file.relativePath)
 
@@ -107,11 +128,12 @@ export const secretsRule: Rule = {
       const line = file.lines[i]
 
       // Skip comments (single-line and block)
-      if (isCommentLine(file.lines, i, file.commentMap)) continue
+      if (file.ext === 'env' ? line.trimStart().startsWith('#') : isCommentLine(file.lines, i, file.commentMap)) continue
 
       for (const { name, pattern, nameMatch } of SECRET_PATTERNS) {
         const match = pattern.exec(line)
-        if (match) {
+        // A key that's known by its format is reported as that
+        if (match && !(name === ASSIGNED && findings.at(-1)?.line === i + 1)) {
           const reported = nameMatch ? nameMatch(match[0]) : name
           if (!reported) continue
           const after = line.slice(match.index + match[0].length)
@@ -121,6 +143,7 @@ export const secretsRule: Rule = {
           if (!severity) continue
           // A test's own key or database, which opens nothing. A live key there is as leaked as anywhere
           if (inTest && TEST_DATA.has(name)) severity = 'warning'
+          if (name === ASSIGNED && (inTest || /0123456|1234567|abcdef0|abcdefg/i.test(match[0]))) continue
           findings.push({
             ruleId: 'secrets',
             file: file.relativePath,

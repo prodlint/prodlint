@@ -1,5 +1,7 @@
 import type { Rule, Finding, FileContext, ProjectContext } from '../types.js'
-import { isApiRoute } from '../utils/patterns.js'
+import { blankOut, isApiRoute, isScriptFile, isTestFile } from '../utils/patterns.js'
+import { blankNodes } from '../utils/ast.js'
+import { mayServe, readServerRoutes } from '../utils/server-routes.js'
 
 const VALIDATION_PATTERNS = [
   // A schema's .parse(), but not parsers that validate nothing: JSON.parse(), Date.parse()...
@@ -21,6 +23,9 @@ const VALIDATION_PATTERNS = [
   /if\s*\(\s*!\b(body|data)\b\./,
   /\b(body|data)\b\?\.\w+\s*(!==|===)/,
   /typeof\s+\b(body|data)\b/,
+  // Hono's validator, Fastify's schemas, express-validator
+  /\b\w*[vV]alidator\s*\(|\.valid\s*\(\s*['"]|\bvalidationResult\s*\(/,
+  /\bschema\s*:/,
 ]
 
 const BODY_ACCESS_PATTERNS = [
@@ -28,6 +33,16 @@ const BODY_ACCESS_PATTERNS = [
   /request\.json\s*\(\)/,
   /req\.json\s*\(\)/,
 ]
+
+/** An Express, Hono, Fastify or Koa app's file, with a route that takes a body and handles it there */
+function hasServerRoutes(file: FileContext, project: ProjectContext): boolean {
+  if (!file.ast || isTestFile(file.relativePath) || isScriptFile(file.relativePath) || !mayServe(file.content)) return false
+  try {
+    return readServerRoutes(file.ast.program, () => false, project.servesRoutes === true).routes.some(r => r.handler && r.method !== 'GET')
+  } catch {
+    return false // Nested too deep to walk
+  }
+}
 
 export const inputValidationRule: Rule = {
   id: 'input-validation',
@@ -37,13 +52,15 @@ export const inputValidationRule: Rule = {
   severity: 'warning',
   fileExtensions: ['ts', 'tsx', 'js', 'jsx'],
 
-  check(file: FileContext, _project: ProjectContext): Finding[] {
-    if (!isApiRoute(file.relativePath)) return []
+  check(file: FileContext, project: ProjectContext): Finding[] {
+    if (!isApiRoute(file.relativePath) && !hasServerRoutes(file, project)) return []
 
     const accessesBody = BODY_ACCESS_PATTERNS.some(p => p.test(file.content))
     if (!accessesBody) return []
 
-    const hasValidation = VALIDATION_PATTERNS.some(p => p.test(file.content))
+    // A comment that says to validate it doesn't
+    const source = file.ast ? blankNodes(file.content, file.ast.comments ?? []) : blankOut(file.content, false)
+    const hasValidation = VALIDATION_PATTERNS.some(p => p.test(source))
     if (hasValidation) return []
 
     let bodyLine = 1

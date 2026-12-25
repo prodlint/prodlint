@@ -325,3 +325,16 @@ export function subtreeContains(
   return false
 }
 
+// The source with these nodes' code blanked out, keeping offsets
+export function blankNodes(content: string, nodes: { start?: number | null; end?: number | null }[]): string {
+  const ranges = nodes.filter(n => typeof n.start === 'number' && typeof n.end === 'number').sort((a, b) => a.start! - b.start!)
+  let code = ''
+  let at = 0
+  for (const { start, end } of ranges) {
+    if (end! <= at) continue
+    const from = Math.max(start!, at)
+    code += content.slice(at, from) + ' '.repeat(end! - from)
+    at = end!
+  }
+  return code + content.slice(at)
+}

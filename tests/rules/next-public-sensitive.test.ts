@@ -64,4 +64,20 @@ describe('next-public-sensitive rule', () => {
     const findings = nextPublicSensitiveRule.check(file, project)
     expect(findings).toHaveLength(0)
   })
+
+  const count = (code: string) => nextPublicSensitiveRule.check(makeFile(code, { relativePath: 'src/ai.ts' }), makeProject()).length
+
+  it.each(['NEXT_PUBLIC_OPENAI_API_KEY', 'NEXT_PUBLIC_ANTHROPIC_API_KEY', 'NEXT_PUBLIC_RESEND_API_KEY', 'VITE_SUPABASE_SERVICE_ROLE_KEY', 'VITE_OPENAI_API_KEY', 'EXPO_PUBLIC_OPENAI_API_KEY', 'REACT_APP_JWT_SECRET', 'PUBLIC_STRIPE_SECRET_KEY'])('flags %s', (name) => {
+    expect(count(`const key = process.env.${name}`)).toBe(1)
+  })
+
+  it.each(['NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY', 'NEXT_PUBLIC_SUPABASE_ANON_KEY', 'NEXT_PUBLIC_GOOGLE_MAPS_API_KEY', 'NEXT_PUBLIC_FIREBASE_DATABASE_URL', 'NEXT_PUBLIC_PASSWORD_MIN_LENGTH', 'VITE_API_URL', 'OPENAI_API_KEY', 'IS_PUBLIC_SECRET'])('leaves %s', (name) => {
+    expect(count(`const key = process.env.${name}`)).toBe(0)
+  })
+
+  it('names the prefix', () => {
+    const [finding] = nextPublicSensitiveRule.check(makeFile('const key = import.meta.env.VITE_OPENAI_API_KEY', { relativePath: 'src/ai.ts' }), makeProject())
+    expect(finding.message).toContain('VITE_ prefix')
+    expect(finding.fix).toContain('Remove the VITE_ prefix')
+  })
 })

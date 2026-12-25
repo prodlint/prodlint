@@ -232,4 +232,29 @@ describe('secrets rule', () => {
     expect(severities("const key = 'sk_test_confidential'", 'src/a.test.ts')).toEqual(['warning'])
     expect(severities(`const key = 'sk_live_${'4eC39HqLyjWDarjtT1zdp7dc'}'`, 'src/a.test.ts')).toEqual(['critical'])
   })
+
+  it.each([
+    ['a camelCase name', "const config = { apiKey: 'k8s9d7f6g5h4j3k2l1qp' }"],
+    ['a constant', "const JWT_SECRET = 'k8s9d7f6g5h4j3k2l1qpwo'"],
+    ['OpenRouter', `const key = '${'sk-or-' + 'v1-' + '3f9a1c7e5b2d8046'.repeat(4)}'`],
+    ['Resend', `const key = '${'re_' + 'Jx8Kd92m' + '_4NvQpWz7LtYbRc3HsGfEa5U1i'}'`],
+    ['a webhook', `const key = '${'whsec_' + 'Jx8Kd92m4NvQpWz7LtYbRc3HsGfEa5U1'}'`],
+  ])('knows the key of %s, once', (_, code) => {
+    expect(severities(code)).toEqual(['critical'])
+  })
+
+  it.each([
+    "const apiKey = 'your-api-key-goes-here-1234'", "const apiKeyName = { apiKey: 'NEXT_PUBLIC_SUPABASE_KEY_2' }", "const t = { accessToken: 'settings.integrations.accessToken' }",
+    "const secretKey = 'super-secret-development-key'",
+  ])('leaves %s', (code) => {
+    expect(severities(code)).toEqual([])
+  })
+
+  it("leaves a test's own secret, and reads the .env files made to be committed", () => {
+    expect(severities("const JWT_SECRET = 'k8s9d7f6g5h4j3k2l1qpwo'", 'src/a.test.ts')).toEqual([])
+    const env = (relativePath: string) => secretsRule.check(makeFile(`OPENAI_API_KEY=sk-proj-${'Ab3dE6gH9jK2mN5pQ8sT1vW4'}`, { relativePath, ext: 'env' }), project).length
+    expect(env('.env.example')).toBe(1)
+    // The developer's own, which .gitignore keeps out: env-exposure checks that it does
+    expect(env('.env')).toBe(0)
+  })
 })

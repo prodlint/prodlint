@@ -38,14 +38,50 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   (in `cross-spawn`, `hono`, `@hono/node-server` and `vite`). A fresh install already got the fixed
   versions, and prodlint doesn't load the affected code.
 
+### Added
+- **Express, Hono, Fastify and Koa apps are checked.** Only Next.js routes were: an Express app with
+  an open `DELETE /api/users/:id` and an unverified Stripe webhook scored 100. `auth-checks`,
+  `missing-webhook-verification`, `input-validation`, `ssrf-risk` and `verbose-error-response` now
+  read a server's routes in whatever file they are. A check counts in front of a route, in an
+  `app.use()` or a hook before it, in a plugin's options or in the handler. An open route that
+  changes something is critical. It's info where the check may be out of sight: the handler is in
+  another file, or another file puts a check in front of its routers.
+
 ### Changed
 - **A release needs its tag's commit to be on master.** `release.yml` checks before it builds.
 
 ### Fixed
+- **Problems that went unseen.** **Scan results will change:** these add findings, some of them
+  critical. On the same 356 packages they add 26 criticals and 34 warnings.
+  - **`auth-checks`** took `// TODO: add auth()` for a check, and a check in `GET` for one in
+    `DELETE`. Each handler is read on its own now, without its comments. A route was exempt when
+    its path had certain letters in it: "ping" in `api/shipping`, "auth" in `api/authors`. It
+    takes the whole word now, in the URL and not in the folders above it. `api/stripe/refund`,
+    `portal`, `cancel` and the like aren't exempt.
+  - **`server-action-auth`** took the check of one action for all of the file's. An action that
+    changes something with none, next to ones that have one, is reported: `assignGroupToUser(userId,
+    groupId)` in a file where another action calls `auth()`.
+  - **`missing-webhook-verification`** and **`input-validation`** took a comment for the check too.
+  - **`ssrf-risk`**, **`open-redirect`** and **`path-traversal`** follow request input under any name:
+    `fetch(imageUrl!)` after `const { imageUrl } = await req.json()`, `res.redirect(req.query.url)`,
+    `` NextResponse.redirect(`${origin}${next}`) ``, `path.join(dir, file.name)`. One that only picks
+    a path on a fixed host isn't reported, nor is one in a file that checks where it goes.
+  - **`insecure-cookie`** reads `(await cookies()).set()`, a store under a name, `setCookie()` and
+    `document.cookie`, and names like `access_token`. `secure: process.env.NODE_ENV === 'production'`
+    counts as secure.
+  - **`next-public-sensitive`** knows the prefixes of Vite, Expo, Create React App, Nuxt, Gatsby and
+    SvelteKit, and the keys of AI and mail services: `NEXT_PUBLIC_OPENAI_API_KEY`. Firebase's
+    database URL is public by design and isn't reported.
+  - **`secrets`** knows OpenRouter, Resend, xAI, webhook and restricted Stripe keys, and a generated
+    value under a name like `apiKey` or `JWT_SECRET`. It reads `.env.example`, not your own `.env`.
+  - **`env-fallback-secret`** reads a fallback on the next line, in a `?:` and in
+    `const { JWT_SECRET = 'dev' } = process.env`. **`leaked-env-in-logs`** knows
+    `console.log(process.env)`. **`verbose-error-response`** knows `err`, and an error sent whole, and
+    leaves what's logged.
 - **Critical findings on code that's fine.** A critical fails CI, and most of them were wrong:
   rules matched the text of a line where what matters is what the code does. On 36,104 files from
-  356 npm packages, criticals went from 5,102 to 2,727 with everything in this release, and
-  packages with at least one from 172 to 112. **Scan results will change:** far fewer criticals,
+  356 npm packages, criticals went from 5,102 to 2,753 with everything in this release, and
+  packages with at least one from 172 to 119. **Scan results will change:** far fewer criticals,
   some of them warnings now, and higher scores.
   - **`hallucinated-imports`** reported names that can't be packages: `#db`, `bun:sqlite`,
     `cloudflare:workers`, `astro:content`, `virtual:…`, `jsr:…`, `$lib`, `@utils/filePath`. It now

@@ -79,4 +79,34 @@ export async function fetchUrl(url) {
     const findings = ssrfRiskRule.check(file, project)
     expect(findings).toHaveLength(1)
   })
+
+  const count = (code: string, relativePath = 'app/api/preview/route.ts') => ssrfRiskRule.check(makeFile(code, { relativePath }), makeProject()).length
+  const handler = (body: string) => `export async function POST(req) {\n${body}\n}`
+
+  it.each([
+    "const imageUrl = searchParams.get('image')\nreturn fetch(imageUrl!)",
+    'const { imageUrl } = await req.json()\nreturn fetch(imageUrl as string)',
+    'const body = await req.json()\nreturn fetch(body.imageUrl)',
+    'const { site } = schema.parse(await req.json())\nreturn fetch(site)',
+    'const { host } = await req.json()\nreturn fetch(`https://${host}/status`)',
+    "const { host } = await req.json()\nreturn fetch('https://' + host + '/status')",
+    'const { feed } = await req.json()\nreturn axios.get(feed)',
+  ])('follows the request into a URL: %s', (body) => {
+    expect(count(handler(body))).toBe(1)
+  })
+
+  it.each([
+    'const { id } = await req.json()\nreturn fetch(`https://api.example.com/users/${id}`)',
+    'const { id } = await req.json()\nreturn fetch(`${process.env.API_URL}/users/${id}`)',
+    'const { imageUrl } = await req.json()\nif (!isAllowedHost(imageUrl)) return deny()\nreturn fetch(imageUrl)',
+    'const { data } = await client.query()\nreturn fetch(data.link)',
+  ])('leaves a URL whose host the request does not pick: %s', (body) => {
+    expect(count(handler(body))).toBe(0)
+  })
+
+  it('reads a server app, going by what the request shows', () => {
+    const app = "import express from 'express'\nconst app = express()\n"
+    expect(count(app + "app.get('/proxy', async (req, res) => { const r = await fetch(req.query.target) })", 'src/server.ts')).toBe(1)
+    expect(count(app + "app.get('/x', (req, res) => {})\nconst load = (url) => fetch(url)", 'src/server.ts')).toBe(0)
+  })
 })
