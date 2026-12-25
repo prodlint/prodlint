@@ -12,8 +12,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   `missing-webhook-verification`, `input-validation`, `ssrf-risk` and `verbose-error-response` now
   read a server's routes in whatever file they are, `.mjs` and `.cjs` included. A check counts in
   front of a route, in an `app.use()` or a hook before it, in a plugin's options or in the handler.
-  - **What a check does counts, not its name.** Middleware, helpers and controllers in other files
-    of the project are read, and a router is judged by where it's mounted.
+  - **What a check does counts before its name.** Middleware, helpers and controllers in other files
+    of the project are read, and a router is judged by where it's mounted. Where the code of a
+    `requireUser()` shows no check, the finding is a warning.
   - An open route that changes something is **critical**. It's a warning where the code shows no
     effect, where it turns people away with a 401 by a check that can't be read, and where it's
     often open on purpose: `POST /users`, a checkout, a code to sign in with. It's info where a check
@@ -50,9 +51,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
     leaves what's logged.
 - **Critical findings on code that's fine.** A critical fails CI, and most of them were wrong:
   rules matched the text of a line where what matters is what the code does. On 36,104 files from
-  356 npm packages, criticals went from 5,102 to 2,796 with everything in this release, and
-  packages with at least one from 172 to 119. On 260 other packages, each critical but the missing
-  imports was read by hand: the wrong ones went from 159 to 19, the real ones from 24 to 30.
+  @@NUM@@
   **Scan results will change:** far fewer criticals, some of them warnings now, and higher scores.
   - **`hallucinated-imports`** reported names that can't be packages: `#db`, `bun:sqlite`,
     `cloudflare:workers`, `astro:content`, `virtual:…`, `jsr:…`, `$lib`, `@utils/filePath`. It now
@@ -88,9 +87,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
     **`client-side-auth-only`** leaves `password === ''`. **`missing-webhook-verification`** leaves
     a library's handler and a user's own webhook settings, and **`next-server-action-validation`**
     is lower for an action that checks its own input by hand.
-- **One file could end the scan or hang it.** An expression of thousands of strings, or a few names
-  each made of the one before, ran out of stack, memory or patience. A rule that fails on a file is
-  reported there as a warning now, and the rest of the scan goes on.
+- **One file could end the whole scan.** A rule that failed on one, on an expression of thousands of
+  strings for one, ended it with exit code 2 and no report. The rest is scanned now, and the rule that
+  failed is reported on that file: a critical for a security rule, so a check that couldn't run still
+  fails CI. A rule also stops after a few seconds of work on one file.
+- **`--json` and `--sarif` were cut off after 64 KB in a pipe** when there were criticals.
 - **A `package.json` anywhere in the scanned tree changed how every file was judged.** Framework
   detection merged the dependencies of every nested `package.json`, in a workspace or not. So an
   example app, a test fixture or an `e2e/` folder that listed an ORM lowered every

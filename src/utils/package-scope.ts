@@ -66,10 +66,11 @@ async function readManifest(root: string, folder: string): Promise<Manifest> {
   }
 
   // A nested workspace's ../* is still in the project. The root's isn't. What reads the folders
-  // stays inside whatever the pattern says; this drops what can't match anything there, and
-  // the ones that expand to millions: {a,b}{a,b}{a,b}…
+  // stays inside whatever the pattern says; this drops what can't match anything there, the ones
+  // that expand to millions, {a,b}{a,b}{a,b}…, and those a long name is tried on for minutes, *a*a*a*a
   manifest.workspaces = manifest.workspaces.filter(pattern =>
     typeof pattern === 'string' && pattern !== '' && pattern.length < 300 && (pattern.match(/[{(]/g) ?? []).length <= 4 &&
+    pattern.split('/').every(part => (part.match(/\*/g) ?? []).length <= 3) &&
     !isAbsolute(pattern) && staysInProject(posix.join(folder, pattern)))
   return manifest
 }

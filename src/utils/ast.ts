@@ -1,3 +1,4 @@
+import { work } from './work.js'
 import { parse } from '@babel/parser'
 import type { ParseResult } from '@babel/parser'
 import type {
@@ -79,6 +80,7 @@ export function walkAST(
   while (left.length > 0) {
     const above = left.pop() as Node | null
     const current = left.pop() as Node
+    work()
     visitor(current, above)
     pushChildren(left, current)
   }
@@ -322,6 +324,7 @@ export function subtreeContains(
     const above = left.pop() as Node | null
     const current = left.pop() as Node
     if (skip?.has(current)) continue
+    work()
     if (predicate(current, above)) return true
     pushChildren(left, current)
   }
@@ -330,6 +333,7 @@ export function subtreeContains(
 
 // The source with these nodes' code blanked out, keeping offsets
 export function blankNodes(content: string, nodes: { start?: number | null; end?: number | null }[]): string {
+  work(content.length / 100)
   const ranges = nodes.filter(n => typeof n.start === 'number' && typeof n.end === 'number').sort((a, b) => a.start! - b.start!)
   let code = ''
   let at = 0

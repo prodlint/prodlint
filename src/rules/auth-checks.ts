@@ -5,7 +5,7 @@ import { AUTH_PATTERNS, asksOf, isAuthHelper, surer } from '../utils/auth-calls.
 import type { Answer, Asks } from '../utils/auth-calls.js'
 import type { Modules } from '../utils/modules.js'
 import { calledName, readValues } from '../utils/values.js'
-import { mayServe, serverRoutesOf } from '../utils/server-routes.js'
+import { DEVELOPMENT_ONLY, mayServe, serverRoutesOf } from '../utils/server-routes.js'
 import type { ServerRoute } from '../utils/server-routes.js'
 import { blankOut, isApiRoute, isCommentLine, isLineSuppressed, isScriptFile, isTestFile, nameWords } from '../utils/patterns.js'
 
@@ -19,7 +19,7 @@ const EXEMPT_WORDS = /\b(?:sign (?:in|out|up)|log (?:in|out)|csp report|forg[oe]
 // Open to whoever has the token that was mailed to them. One that takes an email address and a new
 // password is open to anyone
 const BY_TOKEN = /\b(?:(?:reset|update|change|set) password|password reset|verify email|email verification|confirm(?: email)?|activate)\b/
-const HAS_TOKEN = /\b(?:\w*[tT]oken\w*|code|otp|hash|exchangeCodeForSession|verifyOtp)\b/
+const HAS_TOKEN = /[tT]oken|\b(?:code|otp|hash|exchangeCodeForSession|verifyOtp)\b/
 // Stripe calls its webhook, and checkout often comes before an account. Not what moves money back
 // or shows an account's billing
 const STRIPE_ACCOUNT = /^(?:refunds?|cancel|portal|payouts?|transfers?|subscriptions?|customers?|invoices?)$/i
@@ -72,8 +72,20 @@ function answers(callee: Node): boolean {
  * project it calls. Reading isn't: db.query('SELECT …')
  */
 function hasEffect(handler: Node, file: FileContext, modules: Modules | undefined, seen = new Set<Node>()): boolean {
+  const before = effects.get(handler)
+  if (before !== undefined) return before
   if (seen.has(handler) || seen.size > MAX_FOLLOWED) return false
+  const first = seen.size === 0
   seen.add(handler)
+  const effect = readEffect(handler, file, modules, seen)
+  // What a function that calls this one and is still being read does isn't known yet
+  if (effect || first) effects.set(handler, effect)
+  return effect
+}
+// One handler can be a thousand routes'
+const effects = new WeakMap<Node, boolean>()
+
+function readEffect(handler: Node, file: FileContext, modules: Modules | undefined, seen: Set<Node>): boolean {
   return subtreeContains(handler, (node) => {
     if (node.type !== 'CallExpression') return false
     const name = calledName(node)
@@ -103,7 +115,11 @@ const LOCAL_ONLY = /\.listen\s{0,5}\([^)]{0,200}['"`](?:127\.0\.0\.1|localhost|:
 // an account that's there
 const USERS = /^(?:users?|accounts?|members?|customers?|people)$/i
 const HASHES = /^(?:hash|hashSync|hashPassword|encryptPassword|scrypt|scryptSync|pbkdf2|pbkdf2Sync)$/
-const hashes = (code: Node) => subtreeContains(code, n => HASHES.test(calledName(n)))
+const hashing = new WeakMap<Node, boolean>()
+const hashes = (code: Node): boolean => {
+  if (!hashing.has(code)) hashing.set(code, subtreeContains(code, n => HASHES.test(calledName(n))))
+  return hashing.get(code)!
+}
 // Whoever signs up can't say they're an admin
 const TAKES_ROLE = /\b(?:role|roles|isAdmin|is_admin|permissions?)\b/
 // Often open on purpose, by a word of a route's path: a checkout before there's an account, a
@@ -374,9 +390,6 @@ function codeAround(file: FileContext, program: Program): string {
   return blankNodes(file.content, [...(file.ast?.comments ?? []), ...handlers, ...imports])
 }
 
-// if (process.env.NODE_ENV === 'production') return res.status(404).end()
-const DEVELOPMENT_ONLY = /\bNODE_ENV\s{0,5}===?\s{0,5}['"]production['"]/
-
 // Not what's deployed
 const EXAMPLE = /(?:^|\/)(?:examples?|samples?|demos?|ai-docs|fixtures?|playgrounds?|experiments?)\/|(?:^|\/)tests?\.\w+$|\.tst\.\w+$/i
 
@@ -462,14 +475,9 @@ export const authChecksRule: Rule = {
         // A handler of another file is in sight there, but it's that file's to be reported
         return answer === 'yes' ? AUTHED : { ...ELSEWHERE, doubt: answer }
       }
-      try {
-        handlers = handlersFromAst(program, asksOf(file, modules), askElsewhere)
-        // A check in the file outside its handlers may be theirs, in a way that isn't followed
-        if (AUTH_PATTERNS.some(p => p.test(codeAround(file, program)))) return []
-      } catch {
-        // Nested too deep to walk: read the lines
-        handlers = undefined
-      }
+      handlers = handlersFromAst(program, asksOf(file, modules), askElsewhere)
+      // A check in the file outside its handlers may be theirs, in a way that isn't followed
+      if (AUTH_PATTERNS.some(p => p.test(codeAround(file, program)))) return []
     }
     if (!handlers) {
       if (AUTH_PATTERNS.some(p => p.test(blankOut(file.content, false)))) return []

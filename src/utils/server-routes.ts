@@ -7,6 +7,7 @@ import type { Asks } from './auth-calls.js'
 import type { Exported, Modules } from './modules.js'
 import { isTestFile } from './patterns.js'
 import { packageFolderOf } from './package-scope.js'
+import { withLimit, work } from './work.js'
 import type { FileContext, ProjectContext } from '../types.js'
 
 // The routes a file adds to an Express, Hono, Fastify, Koa or similar app, wherever the file is:
@@ -45,10 +46,14 @@ const RANK = { nothing: 0, attaches: 1, checks: 2 } as const
 const MAX_SEGMENTS = 30
 // How many routers deep a router is mounted
 const MAX_MOUNTS = 8
+const MAX_STEPS = 5_000_000
 const strongest = (a: Guard, b: Guard): Guard => (RANK[a] >= RANK[b] ? a : b)
 
 const isFunction = (node: Node) =>
   node.type === 'ArrowFunctionExpression' || node.type === 'FunctionExpression' || node.type === 'FunctionDeclaration'
+
+// A route that production turns away: if (process.env.NODE_ENV === 'production') return res.status(404).end()
+export const DEVELOPMENT_ONLY = /\bNODE_ENV\s{0,5}===?\s{0,5}['"]production['"]/
 
 /** Whether a package makes a server that readServerRoutes can read */
 export const isServerPackage = (name: string): boolean => SERVER_PACKAGE.test(name)
@@ -83,6 +88,7 @@ export function readServers(sources: FileContext[], modules: Modules, project: P
   let mounts: Map<string, { from: string; guard: Mount['guard'] }[]> | undefined
   const guarded = new Set<string>()
   const apps = new Set<string>()
+  const unread = new Set<string>()
 
   const readAll = () => {
     mounts = new Map()
@@ -90,7 +96,8 @@ export function readServers(sources: FileContext[], modules: Modules, project: P
       // const app = express(); registerRoutes(app); app.listen(5000) adds no route of its own
       if (!file.ast || !(mayServe(file.content) || NAMES_SERVER.test(file.content)) || isTestFile(file.relativePath)) continue
       try {
-        const read = readServerRoutes(file, asksOf(file, modules), true, modules)
+        // Not out of what the rule that asked first may do on its own file
+        const read = withLimit(MAX_STEPS, () => readServerRoutes(file, asksOf(file, modules), true, modules))
         if (read.guardsAll) guarded.add(packageFolderOf(project, file.relativePath))
         if (read.makesApp) apps.add(packageFolderOf(project, file.relativePath))
         if (read.mountsUnseen) guarded.add(packageFolderOf(project, file.relativePath))
@@ -101,7 +108,9 @@ export function readServers(sources: FileContext[], modules: Modules, project: P
           else mounts.set(mounted.relativePath, [{ from: file.relativePath, guard }])
         }
       } catch {
-        // Nested too deep to walk
+        // What it puts in front of the others isn't known, so nothing counts as if it did. The rules
+        // report the file itself
+        unread.add(packageFolderOf(project, file.relativePath))
       }
     }
   }
@@ -128,7 +137,7 @@ export function readServers(sources: FileContext[], modules: Modules, project: P
     mayGuard(path) {
       if (!mounts) readAll()
       const folder = packageFolderOf(project, path)
-      return guarded.has(folder) || !apps.has(folder)
+      return !unread.has(folder) && (guarded.has(folder) || !apps.has(folder))
     },
   }
 }
@@ -158,7 +167,7 @@ interface ServerFile {
  * @param served whether the project has a server framework, for a file that's only handed the app
  * @param modules the project's other files, for the middleware and the handlers they export
  */
-export function readServerRoutes(file: FileContext, asks: Asks, served: boolean, modules?: Modules): ServerFile {
+function readServerRoutes(file: FileContext, asks: Asks, served: boolean, modules?: Modules): ServerFile {
   const { program } = file.ast!
   const values = readValues(program)
   let importsServer = false
@@ -254,9 +263,19 @@ export function readServerRoutes(file: FileContext, asks: Asks, served: boolean,
     return answer === 'yes' || answer === 'likely' ? 'checks' : answer === 'maybe' ? 'attaches' : 'nothing'
   }
 
+  // Each once: a list of lists of lists is as long as its lengths multiplied
+  const guardsKnown = new Map<Node, Guard>()
   const guardOf = (node: Node, depth = 0): Guard => {
     node = unwrapExpression(node)
     if (depth > 10) return 'nothing'
+    const before = guardsKnown.get(node)
+    if (before) return before
+    work()
+    const guard = readGuard(node, depth)
+    guardsKnown.set(node, guard)
+    return guard
+  }
+  const readGuard = (node: Node, depth: number): Guard => {
     if (node.type === 'ArrayExpression') return node.elements.reduce<Guard>((all, e) => (e ? strongest(all, guardOf(e, depth + 1)) : all), 'nothing')
     if (node.type === 'SpreadElement') return guardOf(node.argument, depth + 1)
     if (isFunction(node)) return guardByCode(node)
@@ -306,6 +325,7 @@ export function readServerRoutes(file: FileContext, asks: Asks, served: boolean,
   }
 
   /** Fastify's and Elysia's options: { preHandler: [requireUser], schema }, written there or under a name */
+  const optionsKnown = new Map<Node, Guard>()
   const guardOfOptions = (node: Node, depth = 0): Guard => {
     node = unwrapExpression(node)
     if (node.type === 'Identifier' && depth < 5) {
@@ -313,6 +333,14 @@ export function readServerRoutes(file: FileContext, asks: Asks, served: boolean,
       return value ? guardOfOptions(value, depth + 1) : 'nothing'
     }
     if (node.type !== 'ObjectExpression') return 'nothing'
+    const before = optionsKnown.get(node)
+    if (before) return before
+    work(node.properties.length)
+    const guard = readOptions(node, depth)
+    optionsKnown.set(node, guard)
+    return guard
+  }
+  const readOptions = (node: Extract<Node, { type: 'ObjectExpression' }>, depth: number): Guard => {
     return node.properties.reduce<Guard>((all, p) => {
       if (p.type === 'SpreadElement') return strongest(all, guardOfOptions(p.argument, depth + 1))
       if (p.key.type !== 'Identifier' || !HOOK.test(p.key.name)) return all
@@ -467,7 +495,7 @@ export function readServerRoutes(file: FileContext, asks: Asks, served: boolean,
       if (first) guard = strongest(guard, first.checks < at ? 'checks' : first.attaches < at ? 'attaches' : 'nothing')
     }
     look('')
-    const full = plain(path)
+    const full = plain(path.slice(0, 1000))
     for (let i = 0, end = 0; i < MAX_SEGMENTS && end !== -1; i++) {
       end = full.indexOf('/', end + 1)
       look(end === -1 ? full : full.slice(0, end))
@@ -477,13 +505,19 @@ export function readServerRoutes(file: FileContext, asks: Asks, served: boolean,
   // Where each router of this file is mounted: app.use('/api', requireUser, router.routes())
   const mountedIn = new Map<Binding | Node, { app: Binding | Node; prefix: string; guard: Guard; at: number }[]>()
   const under = (prefix: string, path: string) => prefix.replace(/\/?\*?$/, '') + (path === '/' && prefix ? '' : path)
-  const guardAt = (app: Binding | Node, path: string, at: number, depth = 0): Guard => {
+  const guardAt = (app: Binding | Node, path: string, at: number, left = { steps: 500 }, depth = 0): Guard => {
     const guard = over(app, path, at)
     const places = mountedIn.get(app)
     if (guard === 'checks' || !places || depth > MAX_MOUNTS) return guard
-    // One place with no check in front of it leaves a router open
-    const weakest = places.slice(0, 20).map(place => strongest(place.guard, guardAt(place.app, under(place.prefix, path), place.at, depth + 1)))
-      .reduce((a, b) => (RANK[a] <= RANK[b] ? a : b))
+    let weakest: Guard = 'checks'
+    for (const place of places) {
+      // Past what's worth following, a router that's mounted everywhere counts as open
+      if (--left.steps < 0) return guard
+      const all = strongest(place.guard, guardAt(place.app, under(place.prefix, path), place.at, left, depth + 1))
+      if (RANK[all] < RANK[weakest]) weakest = all
+      // One place with no check in front of it leaves it open
+      if (weakest === 'nothing') break
+    }
     return strongest(guard, weakest)
   }
 

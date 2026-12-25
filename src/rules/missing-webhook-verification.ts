@@ -4,7 +4,7 @@ import { blankOut, isApiRoute, isLineSuppressed, isScriptFile, isTestFile } from
 import { blankNodes, unwrapExpression } from '../utils/ast.js'
 import { asksOf } from '../utils/auth-calls.js'
 import type { Answer } from '../utils/auth-calls.js'
-import { mayServe, serverRoutesOf } from '../utils/server-routes.js'
+import { DEVELOPMENT_ONLY, mayServe, serverRoutesOf } from '../utils/server-routes.js'
 import { calledName, readValues } from '../utils/values.js'
 
 const WEBHOOK_PATH = /webhook/i
@@ -24,7 +24,6 @@ const VERIFICATION_PATTERNS = [
   /webhook-secret/i,
 ]
 
-const DEVELOPMENT_ONLY = /\bNODE_ENV\s{0,5}===?\s{0,5}['"]production['"]/
 // Middleware that checks it, by its name: line.middleware(config), twilio.webhook(), verifyShopifyWebhook
 const VERIFIES = /verif|signature|webhook|hmac|validat|\.middleware\s*\(/i
 

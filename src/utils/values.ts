@@ -1,6 +1,7 @@
 import type { Node } from '@babel/types'
 import { isUserInputNode, subtreeContains, unwrapExpression, walkAST } from './ast.js'
 import { bindNames } from './scopes.js'
+import { work } from './work.js'
 import type { Binding } from './scopes.js'
 
 // What a value in the file can hold, as far as the file shows: a rule that matches text sees a
@@ -222,6 +223,7 @@ function valuesOf(program: Node): Values {
       node = unwrapExpression(node)
       const before = answers.get(node)
       if (before !== undefined) return before
+      work()
       const now = answer(node, depth)
       answers.set(node, now)
       return now
@@ -247,9 +249,14 @@ function valuesOf(program: Node): Values {
     const before = answers.get(binding)
     if (before !== undefined) return before
     answers.set(binding, false)
-    const now = answer()
-    answers.set(binding, now)
-    return now
+    try {
+      const now = answer()
+      answers.set(binding, now)
+      return now
+    } catch (error) {
+      answers.delete(binding) // It isn't known, and the next to ask has to find out
+      throw error
+    }
   }
 
   const values: Values = {
@@ -258,23 +265,7 @@ function valuesOf(program: Node): Values {
       const binding = bound.get(name)
       return binding && imports.get(binding)
     },
-    importedAs(node) {
-      node = unwrapExpression(node)
-      if (node.type === 'MemberExpression' && !node.computed && node.property.type === 'Identifier') {
-        const whole = values.importedAs(node.object)
-        return whole && /^(?:\*|default)$/.test(whole.name) ? { source: whole.source, name: node.property.name } : undefined
-      }
-      if (node.type === 'Identifier') {
-        const binding = bound.get(node)
-        const imported = binding && importedNames.get(binding)
-        if (imported || !binding) return imported
-        const [value] = binding.values
-        return binding.values.length === 1 && isCallOrMember(value.node) ? values.importedAs(value.node) : undefined
-      }
-      if (calledName(node) !== 'require') return undefined
-      const [source] = (node as { arguments: Node[] }).arguments
-      return source?.type === 'StringLiteral' ? { source: source.value, name: 'default' } : undefined
-    },
+    importedAs: node => importedAs(node, 0),
     isConstant: node => constant(node, 0),
     isNumber: node => number(node, 0),
     isRequest: node => plain(node, 0),
@@ -338,6 +329,26 @@ function valuesOf(program: Node): Values {
     },
   }
   return values
+
+  /** `depth` ends a name that's set to a property of itself: node = node.parent */
+  function importedAs(node: Node, depth: number): { source: string; name: string } | undefined {
+    if (depth > MAX_DEPTH) return undefined
+    node = unwrapExpression(node)
+    if (node.type === 'MemberExpression' && !node.computed && node.property.type === 'Identifier') {
+      const whole = importedAs(node.object, depth + 1)
+      return whole && /^(?:\*|default)$/.test(whole.name) ? { source: whole.source, name: node.property.name } : undefined
+    }
+    if (node.type === 'Identifier') {
+      const binding = bound.get(node)
+      const imported = binding && importedNames.get(binding)
+      if (imported || !binding) return imported
+      const [value] = binding.values
+      return binding.values.length === 1 && isCallOrMember(value.node) ? importedAs(value.node, depth + 1) : undefined
+    }
+    if (calledName(node) !== 'require') return undefined
+    const [source] = (node as { arguments: Node[] }).arguments
+    return source?.type === 'StringLiteral' ? { source: source.value, name: 'default' } : undefined
+  }
 
   /** A list the code has: a constant, a Set or a Map of one, a regex that lets no quote through, or a name in capitals */
   function isList(node: Node): boolean {
@@ -450,8 +461,13 @@ function valuesOf(program: Node): Values {
     const from = binding.values.length > 0 ? binding.values.map(value => value.node) : handedTo(binding)
     if (!from) return false
     reading.add(binding)
-    const all = from.every(value => number(value, depth + 1))
-    reading.delete(binding)
+    let all = false
+    try {
+      all = from.every(value => number(value, depth + 1))
+    } finally {
+      reading.delete(binding)
+      if (!all && reading.size === 0) assumed.clear()
+    }
     if (!all) settled.set(binding, false)
     else assumed.add(binding)
     if (reading.size === 0) {
@@ -466,8 +482,16 @@ function valuesOf(program: Node): Values {
     const place = parameters.get(parameter)
     if (!place || passedOn.has(place.of)) return undefined
     const calls = callsOf.get(place.of)
-    const handed = calls?.map(args => args[place.index])
-    return handed?.every(argument => argument !== undefined && argument.type !== 'SpreadElement') ? handed : undefined
+    if (!calls) return undefined
+    // The first call that hands it nothing settles it, however many there are
+    work(calls.length)
+    const handed: Node[] = []
+    for (const args of calls) {
+      const argument = args[place.index]
+      if (argument === undefined || argument.type === 'SpreadElement') return undefined
+      handed.push(argument)
+    }
+    return handed
   }
 
   // Whether an object has the request's own values in it. `typing`: as they were typed, so not

@@ -2,6 +2,7 @@ import type { Rule, Finding, FileContext, ProjectContext } from '../types.js'
 import { isCommentLine, isTestFile, isScriptFile, nameWords } from '../utils/patterns.js'
 import { unwrapExpression, walkAST } from '../utils/ast.js'
 import { calledName, readValues } from '../utils/values.js'
+import { work } from '../utils/work.js'
 import type { Node } from '@babel/types'
 
 const SENSITIVE_COOKIE_NAMES = /['"](?:session|token|auth|sid|jwt)['"]|\.set\s*\(\s*['"](?:session|token|auth|sid|jwt)['"]/i
@@ -59,8 +60,14 @@ function loginCookies(program: Node): { line: number; column: number; missing: s
   const isEmpty = (node: Node | undefined) => node?.type === 'StringLiteral' && node.value === ''
 
   /** The options of an object the file shows: written there, spread in, or under a name of the file */
+  const optionsKnown = new Map<Node, Map<string, Node> | null>()
   const optionsOf = (node: Node, depth = 0): Map<string, Node> | null => {
     node = unwrapExpression(node)
+    // Each object once: { ...b, ...b } of { ...a, ...a } is read as often as those multiply to
+    if (!optionsKnown.has(node)) optionsKnown.set(node, readOptions(node, depth))
+    return optionsKnown.get(node) ?? null
+  }
+  const readOptions = (node: Node, depth: number): Map<string, Node> | null => {
     if (node.type === 'Identifier') {
       const binding = values.bindingOf(node)
       return depth < 5 && binding?.constant && binding.values.length === 1 ? optionsOf(binding.values[0].node, depth + 1) : null
@@ -70,6 +77,7 @@ function loginCookies(program: Node): { line: number; column: number; missing: s
     for (const p of node.properties) {
       const spread = p.type === 'SpreadElement' ? optionsOf(p.argument, depth + 1) : null
       if (p.type !== 'ObjectProperty' && !spread) return null
+      work(spread?.size)
       for (const [key, value] of spread ?? []) set.set(key, value)
       if (p.type === 'ObjectProperty' && p.key.type === 'Identifier') set.set(p.key.name, p.value)
     }

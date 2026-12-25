@@ -1,14 +1,23 @@
 import { walkFiles, readFileContext, buildProjectContext } from './utils/file-walker.js'
 import { isLineSuppressed } from './utils/patterns.js'
 import { getVersion } from './utils/version.js'
+import { stepsUsed, withLimit } from './utils/work.js'
 import { calculateScores, summarizeFindings } from './scorer.js'
 import { rules } from './rules/index.js'
 import type { Finding, FileContext, Rule, ScanOptions, ScanResult } from './types.js'
 import { resolve } from 'node:path'
 
+// For one rule on one file, some seconds. Of 28,000 files of public packages none took over 4 million
+const MAX_STEPS = 10_000_000
+// And for a whole scan, before each gets a tenth of that: a repo can have thousands of such files.
+// Those packages took 10,000 a file
+const MAX_STEPS_OF_ALL = 100_000_000
+const MAX_STEPS_A_FILE = 50_000
+
 /**
- * What's reported when a rule fails on a file. The other rules and files still count, and a file
- * nobody could check doesn't pass for a clean one
+ * What's reported when a rule fails on a file, or takes too long. The other rules and files still
+ * count. A security check that couldn't run fails the build, as the whole scan did before it could go
+ * on: a file written to stop one would hide what it finds there
  */
 function couldNotRead(rule: Rule, file: string, what = 'file'): Finding {
   return {
@@ -17,9 +26,9 @@ function couldNotRead(rule: Rule, file: string, what = 'file'): Finding {
     line: 1,
     column: 1,
     message: `This check couldn't read the ${what}, so nothing it would report here is shown`,
-    severity: 'warning',
+    severity: rule.category === 'security' ? 'critical' : 'warning',
     category: rule.category,
-    fix: 'Usually one very long or deeply nested expression. Split it up, or move generated code out of the scan with --ignore',
+    fix: 'Generated code, or one very long expression, belongs outside the scan: --ignore. If the file is an ordinary one, please report it as a bug in prodlint',
   }
 }
 
@@ -40,6 +49,9 @@ export async function scan(options: ScanOptions): Promise<ScanResult> {
   }
   const project = await buildProjectContext(root, filePaths, allFiles)
 
+  const before = stepsUsed()
+  const limit = () => (stepsUsed() - before < MAX_STEPS_OF_ALL + MAX_STEPS_A_FILE * allFiles.length ? MAX_STEPS : MAX_STEPS / 10)
+
   // Phase 1: Per-file rules
   for (const file of allFiles) {
     for (const rule of rules) {
@@ -52,7 +64,7 @@ export async function scan(options: ScanOptions): Promise<ScanResult> {
 
       let ruleFindings: Finding[]
       try {
-        ruleFindings = rule.check(file, project)
+        ruleFindings = withLimit(limit(), () => rule.check(file, project))
       } catch {
         ruleFindings = [couldNotRead(rule, file.relativePath)]
       }
@@ -71,7 +83,7 @@ export async function scan(options: ScanOptions): Promise<ScanResult> {
     if (rule.checkProject) {
       let ruleFindings: Finding[]
       try {
-        ruleFindings = rule.checkProject(allFiles, project)
+        ruleFindings = withLimit(MAX_STEPS * 10, () => rule.checkProject!(allFiles, project))
       } catch {
         ruleFindings = [couldNotRead(rule, 'package.json', 'project')]
       }

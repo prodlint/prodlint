@@ -3,6 +3,7 @@ import { blankNodes, subtreeContains, unwrapExpression } from './ast.js'
 import { nameWords, saysAuth, saysNoAuth } from './patterns.js'
 import type { Modules } from './modules.js'
 import { calledName, pathOf, readValues } from './values.js'
+import { work } from './work.js'
 import type { Values } from './values.js'
 import type { FileContext } from '../types.js'
 
@@ -211,9 +212,14 @@ function callerChecks(file: FileContext, program: Program, more: RegExp[], modul
     if (before !== undefined) return before
     if (depth > MAX_CALLS) return 'no'
     known.set(code, 'no') // Until it's read: a function that calls itself adds nothing
-    const answer = read(code, depth)
-    known.set(code, answer)
-    return answer
+    try {
+      const answer = read(code, depth)
+      known.set(code, answer)
+      return answer
+    } catch (error) {
+      known.delete(code) // It isn't known, and the next to ask has to find out
+      throw error
+    }
   }
 
   /** The function a call runs, where the project has it, and what that asks */
@@ -230,6 +236,7 @@ function callerChecks(file: FileContext, program: Program, more: RegExp[], modul
   const read = (code: Node, depth: number): Answer => {
     source ??= blankNodes(file.content, file.ast?.comments ?? [])
     const text = source.slice(code.start ?? 0, code.end ?? 0)
+    work(text.length / 20)
     if (patterns.some(p => p.test(text))) return 'yes'
     const values = readValues(program)
     let best: Answer = 'no'
@@ -263,8 +270,9 @@ function callerChecks(file: FileContext, program: Program, more: RegExp[], modul
         // What it does, where the project has it, says more than a name that may be about what was sent
         const named = saysChecked(node, values)
         const name = calledName(node)
-        const byName = named === 'yes' && !(called === 'no' && /^ensure/.test(name))
-        best = surer(best, called === undefined || byName ? surer(named, called ?? 'no') : called)
+        // requireUser() whose code asks nothing this can see: it may hand it on, so it's a doubt
+        const answer = called === undefined ? named : named !== 'yes' ? called : called !== 'no' ? 'yes' : /^ensure/.test(name) ? 'no' : 'maybe'
+        best = surer(best, answer)
         const { arguments: args } = node
         // timingSafeEqual(secret, expected), isValidApiKey(key)
         if (COMPARES.test(name) && (args.length > 1 || /key|token|secret|signature/i.test(name)) && args.some(isShown)) best = 'yes'
@@ -350,6 +358,8 @@ export function guards(middleware: Node): 'checks' | 'attaches' | 'nothing' | 'u
     if (node.type === 'CallExpression') node = unwrapExpression(node.callee)
   }
   if (node.type === 'Identifier') names.push(node.name)
+  // The end of a name says what it is, and a name can be as long as the file
+  names.forEach((name, i) => { names[i] = name.slice(-80) })
   const [name] = names
   if (!name) return 'unknown'
   if (ATTACHES.test(name)) return 'attaches'

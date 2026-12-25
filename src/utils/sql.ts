@@ -2,6 +2,7 @@ import type { Node } from '@babel/types'
 import { isTaggedTemplateSql, unwrapExpression, walkAST } from './ast.js'
 import { calledName, isConstantName, readValues } from './values.js'
 import type { Values } from './values.js'
+import { work } from './work.js'
 
 /**
  * What a string of SQL takes in. `value`: something where a value goes, or the request's own
@@ -13,7 +14,8 @@ export type TakesIn = 'value' | 'name' | 'nothing'
 const RANK = { nothing: 0, name: 1, value: 2 } as const
 const worst = (a: TakesIn, b: TakesIn): TakesIn => (RANK[a] >= RANK[b] ? a : b)
 
-const STATEMENT = /^\s*\(?\s*(?:SELECT|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE)\b/
+const STATEMENT_WORD = /^\(?\s{0,100}(?:SELECT|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE)\b/
+const STATEMENT = { test: (text: string): boolean => STATEMENT_WORD.test(text.trimStart()) }
 // The start of a statement further on in a string that's put together with +
 const STATEMENT_INSIDE = /\b(?:SELECT\s|INSERT\s+INTO\s|UPDATE\s+\S+\s+SET\s|DELETE\s+FROM\s|DROP\s+(?:TABLE|INDEX|VIEW|SCHEMA|DATABASE)\s|WHERE\s|VALUES\s*\(|ORDER\s+BY\s)/
 const RUNS_QUERY = /^(?:query|execute|raw)$/
@@ -35,7 +37,8 @@ const GENERATED = /^(?:toISOString|randomUUID|uuid|uuidv\d|nanoid|createId|cuid)
 const KEEPS_TEXT = /^(?:trim|trimStart|trimEnd|toLowerCase|toUpperCase|toString|concat|slice|substring)$/
 
 // Where a value goes, by the SQL right before it. A quote is looked at apart from this
-const BEFORE_VALUE = /(?:[=<>]|\|\||\b(?:LIKE|ILIKE|REGEXP|MATCH|LIMIT|OFFSET|BETWEEN|THEN|ELSE|INTERVAL)|\bBETWEEN\s+\S{1,40}\s+AND|\b(?:IN|ANY|ALL|AGAINST)\s*\((?:[^()]*,)?|\bVALUES\s*(?:\((?:[^()]|\([^()]*\))*\)\s*,\s*)*\((?:[^()]|\([^()]*\))*|\w\s+[-+])\s*\(?\s*$/i
+const BEFORE_VALUE = /(?:[=<>]|\|\||\b(?:LIKE|ILIKE|REGEXP|MATCH|LIMIT|OFFSET|BETWEEN|THEN|ELSE|INTERVAL)|\bBETWEEN \S{1,40} AND|\w [-+]) ?\(? ?$/i
+const TAKES_LIST = /\b(?:IN|ANY|ALL|AGAINST) ?$/i
 // As far back as that looks
 const LOOK_BACK = 300
 // How much of a file one string is followed through, by the names it's put together from
@@ -51,7 +54,22 @@ interface At {
   before: string
 }
 
+// What a long string leaves behind, which is the same wherever it's put but for the quote it starts in
+const longTexts = new Map<string, At>()
+
 function append(at: At, sql: string): At {
+  if (sql.length < 1000) return appended(at, sql)
+  const key = `${at.quote}${sql}`
+  let after = longTexts.get(key)
+  if (!after) {
+    if (longTexts.size > 100) longTexts.clear()
+    longTexts.set(key, after = appended({ ...at, before: '\0' }, sql))
+    work(sql.length / 20)
+  }
+  return after.before === '\0' ? { ...after, before: at.before } : after
+}
+
+function appended(at: At, sql: string): At {
   let { quote, before } = at
   let from = -1
   for (let i = 0; i < sql.length; i++) {
@@ -67,8 +85,22 @@ function append(at: At, sql: string): At {
 }
 
 /** Whether what comes next is a value, and not a table, a column or a piece of SQL */
-const takesValue = (at: At): boolean =>
-  at.quote === "'" || BEFORE_VALUE.test(at.quote === '"' ? at.before : at.text.replace(/`$/, ''))
+function takesValue(at: At): boolean {
+  if (at.quote === "'") return true
+  // One space for each run of them, which leaves the patterns little to try
+  const text = (at.quote === '"' ? at.before : at.text.replace(/`$/, '')).replace(/\s+/g, ' ')
+  if (BEFORE_VALUE.test(text.slice(-80))) return true
+  // IN (1, 2, …
+  const open = text.lastIndexOf('(')
+  if (open === -1) return false
+  if (TAKES_LIST.test(text.slice(Math.max(0, open - 20), open)) && /^\((?:[^()]*,)? ?$/.test(text.slice(open))) return true
+  // VALUES (1, LOWER(…, and a tuple after the first: inside of any parenthesis since the word
+  const values = text.search(/\bVALUES\b(?!.*\bVALUES\b)/i)
+  if (values === -1) return false
+  let depth = 0
+  for (const c of text.slice(values)) depth += c === '(' ? 1 : c === ')' ? -1 : 0
+  return depth > 0
+}
 
 /**
  * Whether a call gives text that can't end the string it's put in. name.replace(/'/g, "''") can't
@@ -93,12 +125,15 @@ function cleansQuotes(node: Node, quote: At['quote']): boolean {
 /** Reads one string of SQL, through the names it's put together from */
 class Reader {
   private steps = 0
+  // The names being read: `w = w + ' AND b = ' + x` takes in what it had, and x
+  private readonly reading = new Set<object>()
   constructor(private readonly values: Values) {}
 
   /** Reads a piece where it stands: what it takes in, and the SQL after it */
   read(node: Node, at: At, depth = 0): { takes: TakesIn; at: At } {
     const { values } = this
     node = unwrapExpression(node)
+    work()
     if (node.type === 'StringLiteral') return { takes: 'nothing', at: append(at, node.value) }
     if (++this.steps > MAX_STEPS || depth > MAX_DEPTH) return this.unknown(node, at)
     if (node.type === 'TemplateLiteral') {
@@ -157,7 +192,9 @@ class Reader {
 
   private readName(node: Extract<Node, { type: 'Identifier' }>, at: At, depth: number): { takes: TakesIn; at: At } {
     const { values } = this
-    const set = values.bindingOf(node)?.values ?? []
+    const binding = values.bindingOf(node)
+    if (binding && this.reading.has(binding)) return { takes: 'nothing', at: append(at, '\0') }
+    const set = binding?.values ?? []
     if (set.length === 0) {
       if (isConstantName(node)) return { takes: 'nothing', at: append(at, '\0') }
       // A parameter that's called quotedName: whoever hands it over says so, and that's all
@@ -174,7 +211,14 @@ class Reader {
     }
     // let where = ''; where += ` AND name = '${name}'`: each piece, on its own
     let takes: TakesIn = 'nothing'
-    for (const { node: value, append: added } of set) takes = worst(takes, this.read(value, added ? { ...at, text: '' } : at, depth + 1).takes)
+    this.reading.add(binding!)
+    for (const { node: value, append: added } of set) {
+      // Out of steps, what's left isn't known to be harmless
+      if (this.steps > MAX_STEPS) takes = worst(takes, this.unknown(node, at).takes)
+      if (takes === 'value' || this.steps > MAX_STEPS) break
+      takes = worst(takes, this.read(value, added ? { ...at, text: '' } : at, depth + 1).takes)
+    }
+    this.reading.delete(binding!)
     return { takes, at: append(at, '\0') }
   }
 
@@ -212,6 +256,8 @@ class Reader {
     if (++this.steps > MAX_STEPS || depth > MAX_DEPTH) return null
     const all = (items: Node[]): TakesIn => items.reduce<TakesIn>((takes, item) => {
       if (takes === 'value') return takes
+      if (++this.steps > MAX_STEPS) return worst(takes, takesValue(at) ? 'value' : 'name')
+      work()
       if (item.type === 'SpreadElement') return worst(takes, this.readItems(item.argument, at, depth + 1) ?? this.unknown(item.argument, at).takes)
       return worst(takes, this.read(item, at, depth + 1).takes)
     }, 'nothing')

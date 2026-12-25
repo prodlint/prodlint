@@ -1,6 +1,7 @@
 import type { Node, Program } from '@babel/types'
 import { posix } from 'node:path'
 import { unwrapExpression } from './ast.js'
+import { work } from './work.js'
 import type { FileContext } from '../types.js'
 
 // What a function imported from another file of the project is, so that a rule can read what it does
@@ -67,13 +68,17 @@ export function readModules(sources: FileContext[]): Modules {
     return exports
   }
 
-  const lookIn = (file: FileContext, name: string, hops: number): Exported | undefined => {
-    if (hops > MAX_HOPS) return undefined
+  // `seen`: a barrel that passes on another, and that one it, is looked in once for a name
+  const lookIn = (file: FileContext, name: string, hops: number, seen: Set<string>): Exported | undefined => {
+    const place = `${name} ${file.relativePath}`
+    if (hops > MAX_HOPS || seen.has(place)) return undefined
+    seen.add(place)
+    work()
     const exports = exportsOf(file)
     const node = exports.names.get(name)
     if (node) return { file, node }
     const passed = exports.passed.get(name)
-    if (passed) return next(file, passed.source, passed.name, hops)
+    if (passed) return next(file, passed.source, passed.name, hops, seen)
     // users.create, of export default { create } and module.exports = { create }
     const whole = exports.names.get('default')
     if (name !== 'default' && whole?.type === 'ObjectExpression') {
@@ -82,21 +87,26 @@ export function readModules(sources: FileContext[]): Modules {
       if (value) return { file, node: value }
     }
     for (const source of exports.all) {
-      const found = next(file, source, name, hops)
+      const found = next(file, source, name, hops, seen)
       if (found) return found
     }
     return undefined
   }
-  const next = (from: FileContext, source: string, name: string, hops: number): Exported | undefined => {
+  const next = (from: FileContext, source: string, name: string, hops: number, seen: Set<string>): Exported | undefined => {
     const file = resolve(from.relativePath, source)
-    return file && lookIn(file, name, hops + 1)
+    return file && lookIn(file, name, hops + 1, seen)
   }
 
+  const found = new Map<FileContext, Map<string, Exported | undefined>>()
   return {
     resolve,
     find: (from, source, name) => {
       const file = resolve(from, source)
-      return file && lookIn(file, name, 0)
+      if (!file) return undefined
+      let names = found.get(file)
+      if (!names) found.set(file, names = new Map())
+      if (!names.has(name)) names.set(name, lookIn(file, name, 0, new Set()))
+      return names.get(name)
     },
   }
 }
@@ -156,5 +166,5 @@ function readExports(program: Program): Exports {
       else if (isModule(object) || (object.type === 'Identifier' && object.name === 'exports')) names.set(property.name, valueOf(right))
     }
   }
-  return { names, passed, all }
+  return { names, passed, all: [...new Set(all)] }
 }

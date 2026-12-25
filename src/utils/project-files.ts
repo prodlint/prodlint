@@ -1,4 +1,4 @@
-import { lstat, readdir, stat as statOf } from 'node:fs'
+import { lstat, readdir, realpath as realPath, realpathSync, stat as statOf } from 'node:fs'
 import type { FileSystemAdapter } from 'fast-glob'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
@@ -48,10 +48,18 @@ export async function isProjectFolder(root: string, relativePath: string): Promi
  * among them, so this looks at where a pattern leads and not at how it's written
  */
 export function projectOnly(root: string): Partial<FileSystemAdapter> {
+  let real: string | undefined
   const only = <Read extends (path: never, ...rest: never[]) => void>(read: Read): Read => ((path: string, ...rest: unknown[]) => {
-    if (isInside(root, resolve(path))) return (read as unknown as (...all: unknown[]) => void)(path, ...rest)
     const done = rest[rest.length - 1] as (error: Error) => void
-    process.nextTick(done, Object.assign(new Error(`${path} is outside the project`), { code: 'ENOENT' }))
+    // Where it is and not what it's called: a link in the project can lead out of it
+    realPath(path, (error, at) => {
+      try {
+        if (!error && isInside(real ??= realpathSync(root), at)) return (read as unknown as (...all: unknown[]) => void)(path, ...rest)
+      } catch {
+        // No such root
+      }
+      done(Object.assign(new Error(`${path} is outside the project`), { code: 'ENOENT' }))
+    })
   }) as unknown as Read
   return { lstat: only(lstat as never), stat: only(statOf as never), readdir: only(readdir as never) }
 }
