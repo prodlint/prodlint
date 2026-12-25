@@ -47,8 +47,10 @@ export function readModules(sources: FileContext[]): Modules {
     if (/^\.\.?(?:\/|$)/.test(name)) return files.get(posix.normalize(posix.join(posix.dirname(from), name)).replace(/\/$/, '').replace(/^\.$/, ''))
     // '@/lib/auth', '~/lib/auth', '#lib/auth', '@routes/users', and 'lib/auth' where a tsconfig sets
     // baseUrl: under a folder above this file, the nearest first
-    const paths = [/^(?:[@~#][\w-]*\/|#)(.+)$/.exec(name)?.[1], name.replace(/^[@~#]\/?/, '')].filter((path): path is string => !!path && path.includes('/'))
-    if (/^[@~#]\//.test(name)) paths[1] = name.slice(2)
+    const paths: string[] = []
+    // '@/routes' names a file or a folder by itself. 'routes' and '#routes' could be a package's
+    if (/^[@~#]\/./.test(name)) paths.push(name.slice(2))
+    else if (name.includes('/')) paths.push(...[/^[@~#][\w-]*\/(.+)$/.exec(name)?.[1] ?? '', name.replace(/^[@~#]/, '')].filter(path => path !== ''))
     for (let folder = posix.dirname(from), steps = 0; paths.length > 0 && steps < 20; folder = posix.dirname(folder), steps++) {
       for (const under of ['', 'src', 'app']) {
         for (const path of paths) {
