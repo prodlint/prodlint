@@ -90,6 +90,9 @@ function kindOfArgument(argument: Node, values: Values): 'caller' | 'payload' | 
   return values.isTyped(argument) ? 'payload' : 'other'
 }
 
+/** The keys of an object that's written there: { headers: req.headers } */
+const propertyNames = (node: Node): string => node.type === 'ObjectExpression' ? node.properties.map(p => (p.type === 'ObjectProperty' && p.key.type === 'Identifier' ? p.key.name : '')).join(' ') : ''
+
 /** Whether a call asks who's calling, by its name and what it's handed */
 function saysChecked(node: Node, values: Values): Answer {
   const name = calledName(node)
@@ -101,6 +104,9 @@ function saysChecked(node: Node, values: Values): Answer {
   if (callee.type === 'MemberExpression' && callee.object.type === 'Identifier' && HASHER.test(callee.object.name) && /^(?:compare|verify)/.test(name)) return 'yes'
   // withAuth(handler)(req), (c, next) => jwt({ secret })(c, next)
   if (callee.type === 'CallExpression' && guards(callee) === 'checks') return 'yes'
+  // httpAuth.credentials(req), auth.api.getSession({ headers: req.headers })
+  if (callee.type === 'MemberExpression' && saysAuth(pathOf(callee.object)) && !/^(?:sign|log|register|create|set|delete|reset|handle|init|use)/i.test(name) &&
+      args.some(a => kindOfArgument(a, values) === 'caller' || /\bheaders\b/.test(propertyNames(a)))) return 'yes'
   const looksUp = LOOKS_UP_CALLER.test(name)
   const looksAt = LOOKS_AT.test(name)
   if (!looksUp && !looksAt && !saysAuth(name)) return 'no'

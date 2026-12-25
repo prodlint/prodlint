@@ -587,10 +587,10 @@ describe('auth-checks when the auth middleware matcher excludes /api', () => {
       ['router.route()', express + `app.route('/users/:id')\n  .get(list)\n  .delete(${WRITE})`, 5],
       ['a wrapped handler', express + `app.delete('/users/:id', asyncHandler(${WRITE}))`, 3],
       ['a handler with a name', express + `const remove = ${WRITE}\napp.delete('/users/:id', remove)`, 4],
-      ['Hono, chained', "import { Hono } from 'hono'\nexport default new Hono()\n  .get('/a', (c) => c.text('a'))\n  .post('/users', async (c) => { await db.users.insert(await c.req.json()) })", 4],
-      ['Fastify', "import Fastify from 'fastify'\nconst fastify = Fastify()\nfastify.post('/users', { schema }, async (request) => { await db.users.insert(request.body) })", 3],
-      ['Fastify.route()', "import Fastify from 'fastify'\nconst fastify = Fastify()\nfastify.route({ method: 'POST', url: '/users', handler: async (request) => { await db.users.insert(request.body) } })", 3],
-      ['a function that is handed the app', "import type { Express } from 'express'\nexport function routes(app: Express) {\n  app.post('/users', async (req, res) => { await db.users.insert(req.body) })\n}", 3],
+      ['Hono, chained', "import { Hono } from 'hono'\nexport default new Hono()\n  .get('/a', (c) => c.text('a'))\n  .post('/notes', async (c) => { await db.notes.insert(await c.req.json()) })", 4],
+      ['Fastify', "import Fastify from 'fastify'\nconst fastify = Fastify()\nfastify.post('/notes', { schema }, async (request) => { await db.notes.insert(request.body) })", 3],
+      ['Fastify.route()', "import Fastify from 'fastify'\nconst fastify = Fastify()\nfastify.route({ method: 'POST', url: '/notes', handler: async (request) => { await db.notes.insert(request.body) } })", 3],
+      ['a function that is handed the app', "import type { Express } from 'express'\nexport function routes(app: Express) {\n  app.post('/notes', async (req, res) => { await db.notes.insert(req.body) })\n}", 3],
       ['a check that comes after it', express + `app.delete('/users/:id', ${WRITE})\napp.use(requireAuth)`, 3],
       ['a check on another path', express + `app.use('/admin', requireAuth)\napp.delete('/users/:id', ${WRITE})`, 4],
       ['a session store, which checks nothing', express + `app.use(session({ secret }))\napp.use(authLimiter)\napp.delete('/users/:id', ${WRITE})`, 5],
@@ -630,7 +630,10 @@ describe('auth-checks when the auth middleware matcher excludes /api', () => {
     it('rates what only computes as a warning, and what may be checked out of sight as info', () => {
       expect(server(express + "app.post('/add', (req, res) => { res.json({ sum: req.body.a + req.body.b }) })")).toEqual([[3, 'warning']])
       expect(server(express + "app.post('/users', users.create)")).toEqual([[3, 'info']])
-      expect(server(express + "app.post('/users', async (req, res) => { await db.users.create({ password: await bcrypt.hash(req.body.password, 10) }) })")).toEqual([[3, 'info']])
+      expect(server(express + "app.post('/users', async (req, res) => { await db.users.create({ password: await bcrypt.hash(req.body.password, 10) }) })")).toEqual([[3, 'warning']])
+      expect(server(express + "app.post('/admin/users', async (req, res) => { await db.users.create(req.body) })")).toEqual([[3, 'critical']])
+      expect(server(express + "app.post('/contact', async (req, res) => { await mailer.send(req.body) })")).toEqual([[3, 'info']])
+      expect(server(express + `app.delete('/users/:id', ${WRITE})`, makeProject(), 'examples/basic/server.ts')).toEqual([[3, 'info']])
       expect(server(express + `app.delete('/users/:id', ${WRITE})\napp.listen(3000, '127.0.0.1')`)).toEqual([[3, 'info']])
     })
 

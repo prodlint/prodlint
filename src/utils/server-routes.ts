@@ -68,13 +68,17 @@ export interface Servers {
    * file is seen to mount it
    */
   guardOver(relativePath: string, route: string): Guard | undefined
-  /** Whether a file of the same package puts a check in front of every route of its app */
-  hasGuard(relativePath: string): boolean
+  /**
+   * Whether a router no file is seen to mount may have a check in front of it: its package has one in
+   * front of every route of its app, or has no app, and is a library whose user mounts it
+   */
+  mayGuard(relativePath: string): boolean
 }
 
 export function readServers(sources: FileContext[], modules: Modules, project: Pick<ProjectContext, 'packageScopes'>): Servers {
   let mounts: Map<string, { from: string; guard: Mount['guard'] }[]> | undefined
   const guarded = new Set<string>()
+  const apps = new Set<string>()
 
   const readAll = () => {
     mounts = new Map()
@@ -83,6 +87,7 @@ export function readServers(sources: FileContext[], modules: Modules, project: P
       try {
         const read = readServerRoutes(file, asksOf(file, modules), true, modules)
         if (read.guardsAll) guarded.add(packageFolderOf(project, file.relativePath))
+        if (read.makesApp) apps.add(packageFolderOf(project, file.relativePath))
         for (const { file: mounted, guard } of read.mounts) {
           if (mounted === file) continue
           const places = mounts.get(mounted.relativePath)
@@ -114,9 +119,10 @@ export function readServers(sources: FileContext[], modules: Modules, project: P
   return {
     modules,
     guardOver: (path, route) => guardOver(path, route, { steps: 500 }),
-    hasGuard(path) {
+    mayGuard(path) {
       if (!mounts) readAll()
-      return guarded.has(packageFolderOf(project, path))
+      const folder = packageFolderOf(project, path)
+      return guarded.has(folder) || !apps.has(folder)
     },
   }
 }
@@ -308,7 +314,7 @@ export function readServerRoutes(file: FileContext, asks: Asks, served: boolean,
   }
 
   const text = (node: Node | undefined): string | null =>
-    node?.type === 'StringLiteral' ? node.value : node?.type === 'TemplateLiteral' ? node.quasis.map(q => q.value.cooked).join(':x').replace(/^:x(?=\/)/, '') : null
+    node?.type === 'StringLiteral' ? node.value : node?.type === 'TemplateLiteral' ? node.quasis.map(q => q.value.cooked).join(':_').replace(/^:_(?=\/)/, '') : null
 
   const found: { at: number; app: Binding | Node; use?: { prefix: string; guard: Guard; mounted: FileContext[]; routers?: (Binding | Node)[] }; route?: ServerRoute }[] = []
 
@@ -411,8 +417,9 @@ export function readServerRoutes(file: FileContext, asks: Asks, served: boolean,
     const middleware = handlers.filter(handler => handler !== last)
     // app.all('/api/*', requireAuth) goes on to the routes after it, as app.use() does
     const alone = !isFunction(unwrapExpression(last)) || ((last as { params?: Node[] }).params?.length ?? 0) > 2
-    if (name === 'all' && !chained && alone && guardOf(last) === 'checks') {
-      found.push({ at, app, use: { prefix: path, guard: 'checks', mounted: [] } })
+    const goesOn = name === 'all' && !chained && alone ? guardOf(last) : 'nothing'
+    if (goesOn !== 'nothing') {
+      found.push({ at, app, use: { prefix: path, guard: goesOn, mounted: [] } })
       return
     }
     const own = guards(last) === 'checks' && last.type === 'CallExpression' ? 'checks' as Guard : 'nothing' as Guard
@@ -507,5 +514,5 @@ function readRoutesOf(file: FileContext, project: ProjectContext): { routes: Ser
     mounted ||= over !== undefined
     return over && over !== 'nothing' ? { ...route, guard: strongest(route.guard, over) } : route
   })
-  return { routes: guarded, maybeGuarded: !mounted && !makesApp && servers?.hasGuard(file.relativePath) === true }
+  return { routes: guarded, maybeGuarded: !mounted && !makesApp && servers?.mayGuard(file.relativePath) === true }
 }

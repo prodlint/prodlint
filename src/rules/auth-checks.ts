@@ -15,7 +15,7 @@ const EXEMPT_WORD = /^(?:login|logout|signin|signout|signup|register|registratio
 // A login, by a whole part of the path: api/auth/[...all], oauth/github, api/session. A chat's or a
 // workout's sessions are only things with a start and an end
 const LOGIN_PART = /^(?:(?:next|better)?-?auth|oauth2?|sso|saml|authentication|session|2fa|mfa|otp|passkeys?|webauthn)$/i
-const EXEMPT_WORDS = /\b(?:sign (?:in|out|up)|log (?:in|out)|csp report|forgot password)\b/
+const EXEMPT_WORDS = /\b(?:sign (?:in|out|up)|log (?:in|out)|csp report|forg[oe]t password)\b/
 // Open to whoever has the token that was mailed to them. One that takes an email address and a new
 // password is open to anyone
 const BY_TOKEN = /\b(?:(?:reset|update|change|set) password|password reset|verify email|email verification|confirm(?: email)?|activate)\b/
@@ -99,12 +99,13 @@ function hasEffect(handler: Node, file: FileContext, modules: Modules | undefine
 // Only this machine can reach it: where the server listens, and not where its database is
 const LOCAL_ONLY = /\.listen\s{0,5}\([^)]{0,200}['"`](?:127\.0\.0\.1|localhost|::1)['"`]|\bserve\s{0,5}\(\s{0,5}\{[^}]{0,300}\bhost(?:name)?\s{0,5}:\s{0,5}['"`](?:127\.0\.0\.1|localhost|::1)['"`]/
 
-// A sign-up, which can't ask who's calling: a POST to users that keeps a password. Not one of an
-// admin's, nor a change to an account that's there
+// A sign-up, which can't ask who's calling: a POST to users. Not one of an admin's, nor a change to
+// an account that's there
+const USERS = /^(?:users?|accounts?|members?|customers?|people)$/i
 const HASHES = /^(?:hash|hashSync|hashPassword|encryptPassword|scrypt|scryptSync|pbkdf2|pbkdf2Sync)$/
-const isSignUp = (path: string, method: string, handler: Node): boolean =>
-  method === 'POST' && !/admin/i.test(path) && /^(?:users?|accounts?|members?|customers?|people|)$/i.test(path.split('/').pop() ?? '') &&
-  subtreeContains(handler, n => HASHES.test(calledName(n)))
+/** `name` is what a router's file is about, for one that's added at '/' */
+const makesUser = (path: string, method: string, name = ''): boolean => method === 'POST' && !/admin|:/i.test(path + name) &&
+  USERS.test(path.replace(/\/(?:create|add|new)?\/?$/, '').split('/').pop() || name)
 
 // HTTP methods that indicate mutations (higher risk without auth)
 const MUTATION_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
@@ -369,11 +370,15 @@ function codeAround(file: FileContext, program: Program): string {
 // if (process.env.NODE_ENV === 'production') return res.status(404).end()
 const DEVELOPMENT_ONLY = /\bNODE_ENV\s{0,5}===?\s{0,5}['"]production['"]/
 
+// Not what's deployed
+const EXAMPLE = /(?:^|\/)(?:examples?|samples?|demos?|ai-docs|fixtures?|playgrounds?|experiments?)\/|(?:^|\/)tests?\.\w+$|\.tst\.\w+$/i
+
 /** What a router's file is about: routes/contact.ts, routes/contact/router.ts → contact */
 const routerName = (relativePath: string): string => {
   const [file, folder = ''] = relativePath.split('/').reverse()
-  const name = file.replace(/\.\w+$/, '').replace(/[-_.]?(?:routes?|router|index|handler)$/i, '')
-  return name || folder
+  const name = file.replace(/\.\w+$/, '').replace(/[-_.]?(?:routes?|router|index|handler|controller|api)$/i, '')
+  // server/api/user(auth)/index.js
+  return (name || folder).replace(/\W.*$/, '')
 }
 
 const RANK = { critical: 2, warning: 1, info: 0 } as const
@@ -403,8 +408,10 @@ function checkServer(file: FileContext, project: ProjectContext): Finding[] {
     if (route.handler && !effect && route.method === 'ALL') continue
     localOnly ??= LOCAL_ONLY.test(blankNodes(file.content, file.ast.comments ?? []))
     const outOfSight = !route.handler || route.guard === 'attaches' || maybeGuarded || localOnly || answer === 'likely' || isPublicForm(route.path.replace(/\/$/, '') || routerName(file.relativePath), [route.method]) || DEVELOPMENT_ONLY.test(codeOf(route)) ||
-      (route.handler !== null && isSignUp(route.path, route.method, route.handler))
-    open.push({ route, severity: outOfSight ? 'info' : effect && answer === 'no' ? 'critical' : 'warning' })
+      EXAMPLE.test(file.relativePath) || /^\/?:_/.test(route.path)
+    // POST /users may be how people sign up, and may let anyone in: the code doesn't show which
+    const signUp = makesUser(route.path, route.method, routerName(file.relativePath))
+    open.push({ route, severity: outOfSight ? 'info' : effect && answer === 'no' && !signUp ? 'critical' : 'warning' })
   }
   if (open.length === 0) return []
   const { route, severity } = open.reduce((a, b) => (RANK[b.severity] > RANK[a.severity] ? b : a))
@@ -470,7 +477,7 @@ export const authChecksRule: Rule = {
     // The worst of them: one that turns people away with a 401 may do so by a check this can't read
     const open = TRPC_ROUTE.test(file.content) ? [] : exposed.filter(h => h.local && MUTATION_METHODS.has(h.method))
     const worst = open.find(h => (h.doubt ?? 'no') === 'no') ?? open.find(h => h.doubt === 'maybe')
-    const signUp = worst !== undefined && open.length === 1 && file.ast ? isSignUp(urlOf(file.relativePath), worst.method, file.ast.program) : false
+    const signUp = worst !== undefined && open.length === 1 && file.ast ? makesUser(urlOf(file.relativePath), worst.method) && subtreeContains(file.ast.program, n => HASHES.test(calledName(n))) : false
 
     // Determine severity based on context
     let severity: 'critical' | 'warning' | 'info'
