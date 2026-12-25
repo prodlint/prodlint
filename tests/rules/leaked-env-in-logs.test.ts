@@ -67,4 +67,11 @@ describe('leaked-env-in-logs rule', () => {
     const findings = leakedEnvInLogsRule.check(file, project)
     expect(findings).toHaveLength(1)
   })
+
+  it('flags all of process.env at once', () => {
+    const count = (code: string) => leakedEnvInLogsRule.check(makeFile(code, { relativePath: 'lib/env.ts' }), makeProject()).length
+    expect(count('console.log(process.env)')).toBe(1)
+    expect(count("console.log('env', process.env)")).toBe(1)
+    expect(count('console.log(Object.keys(process.env).length)')).toBe(0)
+  })
 })

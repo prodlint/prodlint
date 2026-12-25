@@ -77,4 +77,22 @@ describe('verbose-error-response rule', () => {
     const findings = verboseErrorResponseRule.check(file, project)
     expect(findings.length).toBeGreaterThan(0)
   })
+
+  const severities = (body: string) => verboseErrorResponseRule.check(makeFile(`export async function POST() { try { await go() } catch (err) {\n${body}\n} }`, { relativePath: 'app/api/x/route.ts' }), makeProject()).map(f => f.severity)
+
+  it('knows an error by its other names, and sent whole', () => {
+    expect(severities('return Response.json({ trace: err.stack })')).toEqual(['warning'])
+    expect(severities('return Response.json({ error: err.message })')).toEqual(['info'])
+    expect(severities('return Response.json({ error: err })')).toEqual(['info'])
+  })
+
+  it('leaves what goes to the log', () => {
+    expect(severities("console.error('failed', err.stack)")).toEqual([])
+    expect(severities("logger.error(err.message)\nreturn Response.json({ error: 'Failed' })")).toEqual([])
+  })
+
+  it('reads a server app', () => {
+    const app = "import express from 'express'\nconst app = express()\napp.get('/x', (req, res) => { try { go() } catch (err) { res.json({ trace: err.stack }) } })"
+    expect(verboseErrorResponseRule.check(makeFile(app, { relativePath: 'src/server.ts' }), makeProject()).map(f => f.line)).toEqual([3])
+  })
 })

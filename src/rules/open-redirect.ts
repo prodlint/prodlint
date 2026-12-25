@@ -1,6 +1,8 @@
 import type { Rule, Finding, FileContext, ProjectContext } from '../types.js'
-import { isCommentLine } from '../utils/patterns.js'
-import { walkAST, isStaticString, isUserInputNode } from '../utils/ast.js'
+import { isCommentLine, isTestFile } from '../utils/patterns.js'
+import { blankNodes, walkAST, isStaticString, isUserInputNode, unwrapExpression } from '../utils/ast.js'
+import { readValues } from '../utils/values.js'
+import type { Values } from '../utils/values.js'
 import type { Node, CallExpression, MemberExpression } from '@babel/types'
 
 // Direct user input → warning (was critical — regex can't reliably distinguish)
@@ -24,6 +26,27 @@ const SUSPICIOUS_VAR_NAMES = new Set([
   'to', 'target', 'uri', 'href',
 ])
 
+// Looks at where it goes first: next.startsWith('/'), isSafeRedirect(next), new URL(next).origin
+const CHECKS_TARGET = /\.startsWith\s*\(\s*['"`]\/|\.(?:origin|host|hostname)\s*[!=]==?|\b\w*(?:[aA]llow(?:ed|list)|[sS]afe|[sS]anitize|[vV]alid(?:ate)?|[tT]rusted)\w*(?:Url|URL|Redirect|Path|Next|Target|Origin|Destination|Return)\w*|\b(?:ALLOWED|SAFE|TRUSTED)_\w+/
+// What a server answers a redirect with, or a browser is sent off by
+const RESPONSE = /^(?:NextResponse|Response|res|response|reply|c|ctx)$/
+
+/**
+ * Whether the request says where a redirect goes: all of the target, or what comes first in it,
+ * or what's right after the origin, where "@evil.com" makes the origin a username:
+ * `${origin}${next}`. After a / it only picks a page
+ */
+function requestPicksTarget(target: Node, values: Values): boolean {
+  target = unwrapExpression(target)
+  if (target.type === 'NewExpression' && target.callee.type === 'Identifier' && target.callee.name === 'URL' && target.arguments.length > 0) {
+    return requestPicksTarget(target.arguments[0], values)
+  }
+  if (target.type !== 'TemplateLiteral') return target.type !== 'BinaryExpression' && values.comesFromRequest(target)
+  const [first, second] = target.expressions
+  if (!first || target.quasis[0].value.raw !== '') return false
+  return values.comesFromRequest(first) || (second !== undefined && target.quasis[1].value.raw === '' && values.comesFromRequest(second))
+}
+
 export const openRedirectRule: Rule = {
   id: 'open-redirect',
   name: 'Open Redirect',
@@ -38,7 +61,28 @@ export const openRedirectRule: Rule = {
     // AST path
     if (file.ast) {
       try {
+        let values: Values | undefined
+        let checked: boolean | undefined
+        const source = () => blankNodes(file.content, file.ast?.comments ?? [])
+        // Request input under any name, unless the file looks at where it goes
+        const fromRequest = (target: Node) =>
+          requestPicksTarget(target, values ??= readValues(file.ast!.program)) && !(checked ??= CHECKS_TARGET.test(source())) && !isTestFile(file.relativePath)
+
         walkAST(file.ast.program, (node: Node) => {
+          // window.location.href = searchParams.get('next')
+          if (node.type === 'AssignmentExpression' && node.loc && /^(?:window\.|document\.)?location(?:\.href)?$/.test(nameOf(node.left)) && fromRequest(node.right)) {
+            findings.push({
+              ruleId: 'open-redirect',
+              file: file.relativePath,
+              line: node.loc.start.line,
+              column: node.loc.start.column + 1,
+              message: 'User input in redirect — validate against an allowlist to prevent open redirect',
+              severity: 'warning',
+              category: 'security',
+              fix: 'Validate the redirect URL against an allowlist of trusted domains',
+            })
+            return
+          }
           if (node.type !== 'CallExpression') return
           const call = node as CallExpression
           if (!call.loc) return
@@ -51,7 +95,7 @@ export const openRedirectRule: Rule = {
           if (call.callee.type === 'MemberExpression') {
             const mem = call.callee as MemberExpression
             if (
-              mem.object.type === 'Identifier' && mem.object.name === 'NextResponse' &&
+              mem.object.type === 'Identifier' && RESPONSE.test(mem.object.name) &&
               mem.property.type === 'Identifier' && mem.property.name === 'redirect'
             ) {
               isRedirect = true
@@ -59,8 +103,10 @@ export const openRedirectRule: Rule = {
           }
           if (!isRedirect) return
 
-          const arg = call.arguments[0]
+          // Express takes a status first: res.redirect(302, url)
+          const arg = call.arguments.length > 1 && call.arguments[0].type === 'NumericLiteral' ? call.arguments[1] : call.arguments[0]
           if (!arg) return
+          const nextOnly = arg === call.arguments[0] && /^(?:NextResponse\.)?redirect$/.test(nameOf(call.callee))
 
           // Static string arg → safe, skip
           if (isStaticString(arg)) return
@@ -77,7 +123,7 @@ export const openRedirectRule: Rule = {
           const col = call.loc.start.column + 1
 
           // User input → warning
-          if (isUserInputNode(targetArg)) {
+          if (isUserInputNode(unwrapExpression(targetArg)) || fromRequest(arg)) {
             findings.push({
               ruleId: 'open-redirect',
               file: file.relativePath,
@@ -92,7 +138,7 @@ export const openRedirectRule: Rule = {
           }
 
           // Suspicious variable name → warning
-          if (targetArg.type === 'Identifier' && SUSPICIOUS_VAR_NAMES.has(targetArg.name)) {
+          if (nextOnly && targetArg.type === 'Identifier' && SUSPICIOUS_VAR_NAMES.has(targetArg.name)) {
             findings.push({
               ruleId: 'open-redirect',
               file: file.relativePath,
@@ -155,4 +201,10 @@ export const openRedirectRule: Rule = {
 
     return findings
   },
+}
+
+/** A dotted name as it's written: window.location.href */
+function nameOf(node: Node): string {
+  if (node.type === 'Identifier') return node.name
+  return node.type === 'MemberExpression' && !node.computed && node.property.type === 'Identifier' ? `${nameOf(node.object)}.${node.property.name}` : ''
 }

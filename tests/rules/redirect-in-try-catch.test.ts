@@ -170,4 +170,16 @@ redirect('/after')`, { withAst: false })
     expect(findings).toHaveLength(1)
     expect(findings[0].line).toBe(4)
   })
+
+  it("leaves a redirect() that returns: Astro's, Remix's, React Router's", () => {
+    const body = "export async function go() { try { await save(); return redirect('/x') } catch { return null } }"
+    const count = (head: string, code = body) => redirectInTryCatchRule.check(makeFile(`${head}\n${code}`), makeProject()).length
+    expect(count("import { redirect } from '@remix-run/node'")).toBe(0)
+    expect(count("import { redirect } from 'react-router'")).toBe(0)
+    expect(count('', "export const GET = async ({ redirect }) => { try { return redirect('/x') } catch { return null } }")).toBe(0)
+    // These throw
+    expect(count("import { redirect } from 'next/navigation'")).toBe(1)
+    expect(count("import { redirect } from '@sveltejs/kit'")).toBe(1)
+    expect(count("import { redirect } from '@/i18n/navigation'")).toBe(1)
+  })
 })

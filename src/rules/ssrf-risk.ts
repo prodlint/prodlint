@@ -1,6 +1,9 @@
 import type { Rule, Finding, FileContext, ProjectContext } from '../types.js'
 import { isCommentLine, isTestFile, isApiRoute } from '../utils/patterns.js'
-import { walkAST, isStaticString, isUserInputNode } from '../utils/ast.js'
+import { blankNodes, walkAST, isStaticString, isUserInputNode, unwrapExpression } from '../utils/ast.js'
+import { mayServe } from '../utils/server-routes.js'
+import { readValues } from '../utils/values.js'
+import type { Values } from '../utils/values.js'
 import type { Node, CallExpression, MemberExpression } from '@babel/types'
 
 const USER_INPUT_IN_FETCH = [
@@ -25,11 +28,38 @@ const VALIDATION_PATTERNS = [
   /new\s+URL\s*\(.*\)\.host/,
   /\.startsWith\s*\(\s*['"]https?:\/\//,
   /\.hostname\s*[!=]==?\s*['"`]/,
+  // isAllowedUrl(url), assertPublicHost(host), isPrivateIp(ip), checkSsrf(url)
+  /\b(?:is|assert|check|ensure|verify|validate)\w*(?:Allowed|Safe|Public|Private|External|Internal|Trusted|Ssrf|SSRF|Host|Domain|Origin)\w*\s*\(/,
+  /\b(?:ALLOWED|TRUSTED|SAFE)_\w+/,
 ]
 
 const SUSPICIOUS_URL_VARS = new Set([
   'url', 'href', 'endpoint', 'target', 'link', 'src',
 ])
+
+/**
+ * Whether the request says which host a URL is for: all of the URL, or what comes first in it.
+ * After the host it only picks a path: `https://api.example.com/users/${id}`
+ */
+function requestPicksHost(url: Node, values: Values): boolean {
+  url = unwrapExpression(url)
+  if (url.type === 'NewExpression' && url.callee.type === 'Identifier' && url.callee.name === 'URL' && url.arguments.length > 0) {
+    // new URL(path, base) is the base's host, unless the path is a whole URL of its own
+    return requestPicksHost(url.arguments[0], values)
+  }
+  if (url.type === 'TemplateLiteral') {
+    const start = url.quasis[0].value.raw
+    return /^(?:https?:\/\/(?:[\w-]+\.)*)?$/.test(start) && url.expressions.length > 0 && values.comesFromRequest(url.expressions[0])
+  }
+  if (url.type === 'BinaryExpression' && url.operator === '+') {
+    let first: Node = url
+    let next: Node = url
+    while (first.type === 'BinaryExpression') { next = first; first = unwrapExpression(first.left) }
+    if (first.type === 'StringLiteral') return /^https?:\/\/$/.test(first.value) && next.type === 'BinaryExpression' && values.comesFromRequest(next.right)
+    return values.comesFromRequest(first)
+  }
+  return values.comesFromRequest(url)
+}
 
 export const ssrfRiskRule: Rule = {
   id: 'ssrf-risk',
@@ -41,7 +71,9 @@ export const ssrfRiskRule: Rule = {
 
   check(file: FileContext, _project: ProjectContext): Finding[] {
     if (isTestFile(file.relativePath)) return []
-    if (!isApiRoute(file.relativePath) && !/['"]use server['"]/.test(file.content)) return []
+    // In a server app's file only what the request shows counts, not what a variable is called
+    const nextServer = isApiRoute(file.relativePath) || /['"]use server['"]/.test(file.content)
+    if (!nextServer && !(mayServe(file.content) && /\breq(?:uest)?\b|\bctx\b/.test(file.content))) return []
 
     const findings: Finding[] = []
 
@@ -49,7 +81,9 @@ export const ssrfRiskRule: Rule = {
     if (file.ast) {
       try {
         // For heuristic (variable name) checks, still respect validation patterns in code
-        const hasValidationInCode = VALIDATION_PATTERNS.some(p => p.test(file.content))
+        const source = blankNodes(file.content, file.ast.comments ?? [])
+        const hasValidationInCode = VALIDATION_PATTERNS.some(p => p.test(source))
+        let values: Values | undefined
 
         walkAST(file.ast.program, (node: Node) => {
           if (node.type !== 'CallExpression') return
@@ -58,12 +92,12 @@ export const ssrfRiskRule: Rule = {
 
           // Match fetch() or axios.get/post/etc
           let isFetchLike = false
-          if (call.callee.type === 'Identifier' && call.callee.name === 'fetch') {
+          if (call.callee.type === 'Identifier' && /^(?:fetch|axios|got|ky)$/.test(call.callee.name)) {
             isFetchLike = true
           }
           if (call.callee.type === 'MemberExpression') {
             const mem = call.callee as MemberExpression
-            if (mem.object.type === 'Identifier' && mem.object.name === 'axios') {
+            if (mem.object.type === 'Identifier' && /^(?:axios|got|ky|needle|superagent)$/.test(mem.object.name)) {
               isFetchLike = true
             }
           }
@@ -79,7 +113,7 @@ export const ssrfRiskRule: Rule = {
           const col = call.loc.start.column + 1
 
           // Direct user input → always flag (ignores file-wide escape)
-          if (isUserInputNode(arg)) {
+          if (isUserInputNode(unwrapExpression(arg))) {
             findings.push({
               ruleId: 'ssrf-risk',
               file: file.relativePath,
@@ -93,8 +127,9 @@ export const ssrfRiskRule: Rule = {
             return
           }
 
-          // Suspicious variable name → skip if validation patterns exist in code
-          if (arg.type === 'Identifier' && SUSPICIOUS_URL_VARS.has(arg.name)) {
+          // Suspicious variable name, or request input under any name → skip if validation patterns exist in code
+          const target = unwrapExpression(arg)
+          if ((nextServer && target.type === 'Identifier' && SUSPICIOUS_URL_VARS.has(target.name)) || requestPicksHost(arg, values ??= readValues(file.ast!.program))) {
             if (hasValidationInCode) return
             findings.push({
               ruleId: 'ssrf-risk',
@@ -113,6 +148,8 @@ export const ssrfRiskRule: Rule = {
         // AST walk failed, fall through to regex
       }
     }
+
+    if (!nextServer) return []
 
     // Regex fallback (keeps file-wide validation escape hatch)
     const hasValidation = VALIDATION_PATTERNS.some(p => p.test(file.content))

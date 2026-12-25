@@ -41,6 +41,8 @@ export const leakedEnvInLogsRule: Rule = {
             if (subtreeContains(arg, (n: Node) => {
               if (n.type !== 'MemberExpression') return false
               const m = n as MemberExpression
+              // All of process.env
+              if (n === arg && m.object.type === 'Identifier' && m.object.name === 'process' && m.property.type === 'Identifier' && m.property.name === 'env') return true
               // process.env.X
               if (m.object.type === 'MemberExpression') {
                 const inner = m.object as MemberExpression

@@ -23,23 +23,64 @@ export interface FileContext {
   ast?: import('@babel/parser').ParseResult<import('@babel/types').File> | null
 }
 
+/** What the files of one package are judged by */
+export interface PackageScope {
+  /** Frameworks its package.json declares, with those of the packages above it, its workspace and the scanned packages it depends on */
+  frameworks: Set<string>
+  /** A rate-limiting package among those, or a rate limit in the root middleware */
+  hasRateLimiting: boolean
+}
+
 export interface ProjectContext {
   root: string
   packageJson: Record<string, unknown> | null
+  /** Every dependency and package name a package.json in the scanned tree declares */
   declaredDependencies: Set<string>
   tsconfigPaths: Set<string>
+  /**
+   * Each folder of the scanned tree that has a tsconfig.json ('' for the root, 'apps/web'),
+   * or a jsconfig.json and no tsconfig.json, with what its files' imports are judged by.
+   * Read it through `tsconfigOf()`, which finds a file's config. `tsconfigPaths` is the root
+   * config's `paths`, which apply to every file
+   */
+  tsconfigs?: Map<string, TsconfigScope>
+  /** The import prefixes a bundler's config gives a folder: resolve.alias of Vite or webpack */
+  bundlerAliases?: Set<string>
+  /** A package.json declares a server framework: Express, Hono, Fastify, Koa… */
+  servesRoutes?: boolean
+  /** A file puts a login check in front of a server's routes, which may be routers of other files */
+  guardsRouters?: boolean
   hasAuthMiddleware: boolean
   /** The auth middleware's `config.matcher` keeps it off /api, so it doesn't cover API routes */
   authMiddlewareExcludesApi?: boolean
   /** The auth middleware's `config.matcher` keeps it on /api, so it doesn't cover the pages server actions are posted to */
   authMiddlewareExcludesPages?: boolean
+  /** The root package's. A rule judging a file asks `packageOf()` for the file's own */
   hasRateLimiting: boolean
   /** middleware.ts or proxy.ts calls a rate limit and its matcher reaches pages, not just a rate-limiting package in the dependencies */
   rateLimitsInMiddleware?: boolean
+  /** The root package's. A rule judging a file asks `packageOf()` for the file's own */
   detectedFrameworks: Set<string>
+  /**
+   * Every package.json's folder in the scanned tree ('' for the root, 'apps/web'), with what
+   * its files are judged by. Read it through `packageOf()`, which finds a file's package
+   */
+  packageScopes?: Map<string, PackageScope>
   gitignoreContent: string | null
   envInGitignore: boolean
   allFiles: string[]
+}
+
+/** What the nearest tsconfig.json above a file says about the file's imports */
+export interface TsconfigScope {
+  /** The prefixes of its `paths`: `@components` for `@components/*` */
+  paths: Set<string>
+  /** The folder its `baseUrl` names, from the scanned root: '' for the root, 'apps/web/src'. null without one */
+  baseUrl: string | null
+  /** The folders directly under `baseUrl`: an import that starts with one is a path into it, not a package */
+  baseUrlFolders: Set<string>
+  /** What an import of one segment can name under `baseUrl`: a file, with or without its extension, or a folder with an index */
+  baseUrlModules: Set<string>
 }
 
 export interface Rule {

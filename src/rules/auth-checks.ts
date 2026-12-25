@@ -1,50 +1,42 @@
-import type { Rule, Finding, FileContext, ProjectContext } from '../types.js'
+import type { Rule, Finding, FileContext, ProjectContext, Severity } from '../types.js'
 import type { Node, Program } from '@babel/types'
-import { unwrapExpression } from '../utils/ast.js'
-import { isApiRoute, isCommentLine, saysAuth, saysNoAuth } from '../utils/patterns.js'
+import { blankNodes, unwrapExpression } from '../utils/ast.js'
+import { AUTH_PATTERNS, callerChecks, isAuthHelper } from '../utils/auth-calls.js'
+import { mayServe, readServerRoutes } from '../utils/server-routes.js'
+import type { ServerRoute } from '../utils/server-routes.js'
+import { blankOut, isApiRoute, isCommentLine, isScriptFile, isTestFile, nameWords, saysAuth } from '../utils/patterns.js'
 
-// Routes that typically don't need auth
-const AUTH_EXEMPT_PATTERNS = [
-  /auth/i,
-  /login/i,
-  /signup/i,
-  /register/i,
-  /callback/i,
-  /webhook/i,
-  /health/i,
-  /ping/i,
-  /cron/i,
-  /inngest/i,
-  /stripe/i,
-  /public/i,
-]
+// Routes that typically don't need auth, by a word in their path: api/auth, webhooks/stripe,
+// health, (public). A whole word, so "ping" isn't in api/shipping
+const EXEMPT_WORD = /^(?:login|logout|signin|signout|signup|register|registration|callback|webhooks?|health|healthz|healthcheck|ping|cron|inngest|public|csp)$/i
+const EXEMPT_WORDS = /\b(?:sign (?:in|out|up)|log (?:in|out)|csp report|forgot password|reset password|verify email)\b/
+// Stripe calls its webhook, and checkout often comes before an account. Not what moves money back
+// or shows an account's billing
+const STRIPE_ACCOUNT = /^(?:refunds?|cancel|portal|payouts?|transfers?|subscriptions?|customers?|invoices?)$/i
 
-// Patterns that indicate auth is being checked
-const AUTH_PATTERNS = [
-  /getServerSession\s*\(/,
-  /getSession\s*\(/,
-  /\.auth\.getUser\s*\(/,
-  /auth\(\)/,
-  /authenticate\s*\(/,
-  /isAuthenticated/,
-  /requireAuth/,
-  /withAuth/,
-  /NextAuth/,
-  /getToken\s*\(/,
-  /verifyToken\s*\(/,
-  /jwt\.verify\s*\(/,
-  /createRouteHandlerClient/,
-  /createServerComponentClient/,
-  /createMiddlewareClient/,
-  // Reading the request's Authorization header, not sending one upstream:
-  // headers.get('authorization'), req.headers.authorization, req.headers['authorization'], req.header('Authorization')
-  /\.(?:get|header)\(\s*['"`]authorization['"`]/i,
-  /\.headers\??\.authorization\b(?!\s*=(?!=))/i,
-  /\.headers\[\s*['"`]authorization['"`]\s*\](?!\s*=(?!=))/i,
-  /getAuth\s*\(/,
-  /withPageAuth/,
-  /cookies\(\).*auth/s,
-]
+function isExempt(path: string): boolean {
+  const words = nameWords(path)
+  if (words.some(word => EXEMPT_WORD.test(word)) || EXEMPT_WORDS.test(words.join(' ').toLowerCase())) return true
+  if (path.split('/').some(part => saysAuth(part))) return true
+  return words.some(word => /^stripe$/i.test(word)) && !words.some(word => STRIPE_ACCOUNT.test(word))
+}
+
+/** The part of a Next.js route's file path that's its URL: apps/ping/app/(public)/api/x/route.ts → (public)/api/x */
+function urlOf(relativePath: string): string {
+  const segments = relativePath.split('/')
+  const at = Math.max(segments.lastIndexOf('app'), segments.lastIndexOf('pages'))
+  return segments.slice(at + 1).join('/').replace(/(?:^|\/)route\.\w+$|\.\w+$/, '')
+}
+
+// A form that's open to the public, by a word in the route's path
+const PUBLIC_FORM = /^(?:contact|newsletter|waitlist|feedback|subscribe|unsubscribe)$/i
+const isPublicForm = (path: string) => nameWords(path).some(word => PUBLIC_FORM.test(word))
+
+// Changes something, or sends or runs it. A POST that does none of this may only compute. Not
+// res.send(), which answers
+const HAS_EFFECT = /(?<!\b(?:res|response|reply))\.(?:create|insert|update|upsert|delete|remove|save|destroy|put|patch|post|send|query|execute|run|exec|write|unlink|charge|cancel|refund)\w*\s*\(|(?<![\w$.])(?:fetch|insert|update|delete|create|remove|save|send|write|unlink|rm|spawn|exec)\w*\s*\(/i
+// Only this machine can reach it
+const LOCAL_ONLY = /\.listen\s*\([^)]*['"`](?:127\.0\.0\.1|localhost|::1)['"`]|\bhost(?:name)?\s*:\s*['"`](?:127\.0\.0\.1|localhost|::1)['"`]/
 
 // HTTP methods that indicate mutations (higher risk without auth)
 const MUTATION_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
@@ -69,17 +61,6 @@ function servedUnderApi(relativePath: string): boolean {
   return url[0] === 'api' && url.length > 1
 }
 
-// A handler wrapped in an auth helper counts as checked. A helper is an auth helper when
-// its name has an auth or session word (auth(handler), withApiAuthRequired,
-// withIronSessionApiRoute), or when it's a with* helper imported from a module whose path
-// has one (dub's withWorkspace from '@/lib/auth'). "admin", "token" or "key" alone don't
-// count: withSupabaseAdmin hands the handler a service-role client, withTokenLimit counts
-// LLM tokens, withIdempotencyKey dedupes requests.
-function isAuthHelper(name: string, source: string | undefined): boolean {
-  if (saysNoAuth(name)) return false
-  return saysAuth(name) || (/^with[A-Z0-9_$]/.test(name) && source !== undefined && saysAuth(source))
-}
-
 interface Handler {
   method: string // GET … DELETE, 'default' for a Pages Router handler, '*' for export *
   line: number
@@ -92,7 +73,7 @@ const AUTHED: Verdict = { authed: true, local: true }
 const LOCAL: Verdict = { authed: false, local: true }
 const ELSEWHERE: Verdict = { authed: false, local: false }
 
-function handlersFromAst(program: Program): Handler[] {
+function handlersFromAst(program: Program, asks: (code: Node) => boolean): Handler[] {
   const imports = new Map<string, string>()
   const bindings = new Map<string, Node>()
   for (const st of program.body) {
@@ -127,7 +108,7 @@ function handlersFromAst(program: Program): Handler[] {
       case 'FunctionDeclaration':
       case 'FunctionExpression':
       case 'ArrowFunctionExpression':
-        return LOCAL
+        return asks(node) ? AUTHED : LOCAL
       case 'Identifier': {
         // export const PUT = PATCH, export { handler as GET }; an imported handler's code is elsewhere
         const bound = bindings.get(node.name)
@@ -158,7 +139,7 @@ function handlersFromAst(program: Program): Handler[] {
     if (st.type === 'ExportNamedDeclaration') {
       const decl = st.declaration
       if (decl?.type === 'FunctionDeclaration') {
-        if (decl.id && HANDLER_METHODS.has(decl.id.name)) add(decl.id.name, st, LOCAL)
+        if (decl.id && HANDLER_METHODS.has(decl.id.name)) add(decl.id.name, st, classify(decl, new Set()))
       } else if (decl?.type === 'VariableDeclaration') {
         for (const d of decl.declarations) {
           if (d.id.type === 'Identifier' && HANDLER_METHODS.has(d.id.name)) {
@@ -283,6 +264,57 @@ function handlersFromText(file: FileContext): Handler[] {
   return handlers.sort((a, b) => a.line - b.line)
 }
 
+/** The code of a route file that's in none of its handlers, comments left out */
+function codeAround(file: FileContext, program: Program): string {
+  const handlers = program.body.filter(st => st.type === 'ExportDefaultDeclaration' || (st.type === 'ExportNamedDeclaration' && st.declaration && (
+    (st.declaration.type === 'FunctionDeclaration' && HANDLER_METHODS.has(st.declaration.id?.name ?? '')) ||
+    (st.declaration.type === 'VariableDeclaration' && st.declaration.declarations.some(d => d.id.type === 'Identifier' && HANDLER_METHODS.has(d.id.name))))))
+  const imports = program.body.filter(st => st.type === 'ImportDeclaration')
+  return blankNodes(file.content, [...(file.ast?.comments ?? []), ...handlers, ...imports])
+}
+
+/**
+ * An Express, Hono, Fastify or Koa app's routes, in whatever file they are. One that changes
+ * something with no check in front of it or in its code is critical. It's info where the check may
+ * be out of sight: the handler is in another file, or another file puts one in front of its routers
+ */
+function checkServer(file: FileContext, project: ProjectContext): Finding[] {
+  if (!file.ast || isTestFile(file.relativePath) || isScriptFile(file.relativePath) || !mayServe(file.content)) return []
+  let open: { route: ServerRoute; severity: Severity }[]
+  try {
+    const asks = callerChecks(file, file.ast.program)
+    const source = blankNodes(file.content, file.ast.comments ?? [])
+    const { routes } = readServerRoutes(file.ast.program, asks, project.servesRoutes === true)
+    const localOnly = LOCAL_ONLY.test(source)
+    open = routes
+      .filter(route => (MUTATION_METHODS.has(route.method) || route.method === 'ALL') && route.guard !== 'checks')
+      // The file's name is part of what a router is mounted under: routes/auth.ts
+      .filter(route => !isExempt(route.path) && !isExempt(file.relativePath.split('/').pop()!.replace(/\.\w+$/, '')))
+      .filter(route => !(route.handler && asks(route.handler)))
+      .map((route) => {
+        const outOfSight = !route.handler || route.guard === 'attaches' || project.guardsRouters === true || localOnly || isPublicForm(route.path)
+        const code = route.handler ? source.slice(route.handler.start ?? 0, route.handler.end ?? 0) : ''
+        return { route, severity: outOfSight ? 'info' : HAS_EFFECT.test(code) ? 'critical' : 'warning' }
+      })
+  } catch {
+    return [] // Nested too deep to walk
+  }
+  const worst = open.find(o => o.severity === 'critical') ?? open.find(o => o.severity === 'warning') ?? open[0]
+  if (!worst) return []
+  const { route, severity } = worst
+  const others = open.filter(o => o.severity === severity).length - 1
+  return [{
+    ruleId: 'auth-checks',
+    file: file.relativePath,
+    line: route.line,
+    column: 1,
+    message: `${route.method} ${route.path || '/'} has no authentication check${others > 0 ? `, nor ${others === 1 ? 'does 1 other route' : `do ${others} others`} in this file` : ''}`,
+    severity,
+    category: 'security',
+    fix: "Put a check in front of the route, app.post('/users', requireUser, handler), or of every route after it, app.use('/api', requireUser)",
+  }]
+}
+
 export const authChecksRule: Rule = {
   id: 'auth-checks',
   name: 'Missing Auth Checks',
@@ -292,31 +324,37 @@ export const authChecksRule: Rule = {
   fileExtensions: ['ts', 'tsx', 'js', 'jsx'],
 
   check(file: FileContext, project: ProjectContext): Finding[] {
-    if (!isApiRoute(file.relativePath)) return []
+    if (!isApiRoute(file.relativePath)) return checkServer(file, project)
 
     // Check if route is exempt
-    for (const pattern of AUTH_EXEMPT_PATTERNS) {
-      if (pattern.test(file.relativePath)) return []
-    }
+    if (isExempt(urlOf(file.relativePath))) return []
 
-    // Check if any auth pattern exists in the file
-    for (const pattern of AUTH_PATTERNS) {
-      if (pattern.test(file.content)) return []
+    // Handlers wrapped in an auth helper, or that ask who's calling, are covered; the rest are exposed
+    let handlers: Handler[]
+    if (file.ast) {
+      const { program } = file.ast
+      handlers = handlersFromAst(program, callerChecks(file, program))
+      // A check in the file outside its handlers may be theirs, in a way that isn't followed
+      if (AUTH_PATTERNS.some(p => p.test(codeAround(file, program)))) return []
+    } else {
+      if (AUTH_PATTERNS.some(p => p.test(blankOut(file.content, false)))) return []
+      handlers = handlersFromText(file)
     }
-
-    // Handlers wrapped in an auth helper are covered; the rest are exposed
-    const handlers = file.ast ? handlersFromAst(file.ast.program) : handlersFromText(file)
     const exposed = handlers.filter(h => !h.authed)
     if (handlers.length > 0 && exposed.length === 0) return []
 
     // Middleware auth covers the route, unless its matcher keeps it off /api
     const middlewareSkipsRoute = project.hasAuthMiddleware && project.authMiddlewareExcludesApi === true && servedUnderApi(file.relativePath)
     const middlewareAuth = project.hasAuthMiddleware && !middlewareSkipsRoute
+    const publicForm = isPublicForm(urlOf(file.relativePath))
 
     // Determine severity based on context
     let severity: 'critical' | 'warning' | 'info'
     if (middlewareAuth) {
       // Middleware handles auth — just an informational note
+      severity = 'info'
+    } else if (publicForm) {
+      // A contact form's route is meant for everyone
       severity = 'info'
     } else if (exposed.some(h => h.local && MUTATION_METHODS.has(h.method)) && !TRPC_ROUTE.test(file.content)) {
       // Mutation route without any auth middleware — high confidence risk

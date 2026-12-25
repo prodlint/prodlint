@@ -3784,4 +3784,31 @@ export async function listItems() {
       expect(() => check(action(POST(deep)))).not.toThrow()
     })
   })
+
+  // The check of one action used to clear the file
+  describe('an action next to ones that check the user', () => {
+    const CHECKED = "export async function updateProfile(data) {\n  const session = await auth()\n  if (!session) throw new Error('Unauthorized')\n  await db.user.update({ where: { id: session.user.id }, data })\n}\n"
+    const severities = (code: string) => serverActionAuthRule.check(makeFile(`'use server'\n${code}`, { relativePath: 'app/members/actions.ts' }), makeProject()).map(f => f.severity)
+
+    it.each([
+      ['a function', 'export async function assignGroup(userId, groupId) { await db.member.create({ data: { userId, groupId } }) }'],
+      ['an arrow function', 'export const assignGroup = async (userId, groupId) => { await db.member.create({ data: { userId, groupId } }) }'],
+    ])('is reported: %s', (_, action) => {
+      expect(severities(CHECKED + action)).toEqual(['warning'])
+    })
+
+    it.each([
+      ['it checks through a function of the file', "async function me() { return (await auth()).user }\nexport async function assignGroup(id) { const user = await me(); await db.member.create({ data: { id, by: user.id } }) }"],
+      ['it insists on something, whatever that is', 'export async function assignGroup(id) { await requireTrainer(); await db.member.create({ data: { id } }) }'],
+      ['its name says it is public', 'export async function signUp(data) { await db.user.create({ data }) }'],
+      ['a mailed token proves who it is', 'export async function resetPassword(token, password) { await db.user.update({ where: { token }, data: { password } }) }'],
+      ['it only reads', 'export async function listGroups() { return db.group.findMany() }'],
+    ])('is left alone when %s', (_, action) => {
+      expect(severities(CHECKED + action)).toEqual([])
+    })
+
+    it('is left alone when the check is in what they are built on', () => {
+      expect(severities("const client = actionClient.use(async ({ next }) => { const s = await getSession(); if (!s) throw 1; return next() })\nexport const save = client.action(async () => { await db.a.create({}) })\nexport async function other(id) { await db.a.delete({ where: { id } }) }")).toEqual([])
+    })
+  })
 })

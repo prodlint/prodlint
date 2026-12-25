@@ -6,7 +6,8 @@ const CLIENT_AUTH_PATTERNS = [
   /sessionStorage\.(?:get|set)Item\s*\(\s*['"`](?:token|auth|session|jwt|access_token|user)['"`]/,
 ]
 
-const PASSWORD_CHECK = /(?:password|passwd)\s*[!=]==?\s*['"`]/
+// Against a password in the code. Not an empty one, which only asks whether it's filled in
+const PASSWORD_CHECK = /(?:password|passwd)\s*[!=]==?\s*(?:'[^']|"[^"]|`[^`])/
 
 export const clientSideAuthOnlyRule: Rule = {
   id: 'client-side-auth-only',

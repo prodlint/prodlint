@@ -80,4 +80,20 @@ describe('env-fallback-secret rule', () => {
     const findings = envFallbackSecretRule.check(file, project)
     expect(findings).toHaveLength(0)
   })
+
+  const lines = (code: string) => envFallbackSecretRule.check(makeFile(code, { relativePath: 'lib/auth.ts' }), makeProject()).filter(f => f.severity === 'critical').map(f => f.line)
+
+  it('reads a fallback on the next line, a default and a ?:', () => {
+    expect(lines("const secret = new TextEncoder().encode(\n  process.env.JWT_SECRET ||\n    'dev-secret',\n)")).toEqual([2])
+    expect(lines("const { PORT = 3000, JWT_SECRET = 'dev-secret' } = process.env")).toEqual([1])
+    expect(lines("const secret = process.env.JWT_SECRET ? process.env.JWT_SECRET : 'dev-secret'")).toEqual([1])
+    // Once a line, whichever way it's found
+    expect(lines("const secret = process.env.JWT_SECRET || 'dev-secret'")).toEqual([1])
+  })
+
+  it('leaves a fallback that is no secret', () => {
+    expect(lines("const { NODE_ENV = 'development' } = process.env")).toEqual([])
+    expect(lines('const secret = process.env.JWT_SECRET ??\n  fail()')).toEqual([])
+    expect(lines("const { JWT_SECRET = 'x' } = settings")).toEqual([])
+  })
 })

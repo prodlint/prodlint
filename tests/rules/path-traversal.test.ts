@@ -70,4 +70,25 @@ const data = await readFile(resolved)
     expect(findings).toHaveLength(1)
     expect(findings[0].severity).toBe('critical')
   })
+
+  const severities = (code: string) => pathTraversalRule.check(makeFile(code, { relativePath: 'src/files.ts' }), makeProject()).map(f => f.severity)
+
+  it.each([
+    ["path.join('uploads', searchParams.get('name')!)", 'critical'],
+    ["import { join } from 'node:path'\njoin(dir, req.params.name)", 'critical'],
+    ["const { name } = req.query\nfs.readFile(path.join(dir, name))", 'critical'],
+    ["const file = formData.get('file')\nawait writeFile(path.join(dir, file.name), data)", 'warning'],
+    ['export async function GET(req, { params }) { return readFile(`content/${params.slug}.md`) }', 'warning'],
+  ])('follows the request into a path: %s', (code, severity) => {
+    expect(severities(code)).toEqual([severity])
+  })
+
+  it.each([
+    "const { doc } = req.query\nfs.readFile(path.join(dir, path.basename(doc)))",
+    "const { doc } = req.query\nconst full = path.join(dir, doc)\nif (!full.startsWith(dir)) throw 1",
+    "import { join } from 'path'\nexport const at = (name) => join(root, name)",
+    "const query = searchParams.get('name').replace('a', 'b')",
+  ])('leaves %s', (code) => {
+    expect(severities(code)).toEqual([])
+  })
 })

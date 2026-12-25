@@ -107,4 +107,28 @@ describe('open-redirect rule', () => {
     const findings = openRedirectRule.check(file, project)
     expect(findings).toHaveLength(1)
   })
+
+  const count = (code: string, relativePath = 'app/auth/callback/route.ts') => openRedirectRule.check(makeFile(code, { relativePath }), makeProject()).length
+
+  it.each([
+    "const next = searchParams.get('next') ?? '/'\nredirect(next)",
+    "redirect(next ?? searchParams.get('next'))",
+    "const next = searchParams.get('next')\nreturn NextResponse.redirect(`${origin}${next}`)",
+    "const { returnTo } = await searchParams\nredirect(returnTo)".replace('await searchParams', 'await props.searchParams'),
+    'export default async function Page({ searchParams }) { const { to } = await searchParams; redirect(to) }',
+    'res.redirect(req.query.url)', 'res.redirect(302, req.query.url)', "c.redirect(c.req.query('to'))",
+    "window.location.href = searchParams.get('next')",
+  ])('follows the request into a redirect: %s', (code) => {
+    expect(count(code)).toBe(1)
+  })
+
+  it.each([
+    "const next = searchParams.get('next')\nif (!next.startsWith('/')) return\nres.redirect(next)",
+    "const id = searchParams.get('id')\nres.redirect(`/items/${id}`)",
+    "const id = searchParams.get('id')\nreturn NextResponse.redirect(`${origin}/items/${id}`)",
+    'const { config } = params\nthrow redirect(`${config.loginPath}?${query.toString()}`)',
+    'res.redirect(301, url)', "window.location.href = '/login'",
+  ])('leaves %s', (code) => {
+    expect(count(code)).toBe(0)
+  })
 })

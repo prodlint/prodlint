@@ -137,4 +137,14 @@ describe('input-validation rule', () => {
     const findings = inputValidationRule.check(file, project)
     expect(findings).toHaveLength(1)
   })
+
+  it('reads the routes of an Express or Hono app', () => {
+    const check = (code: string) => inputValidationRule.check(makeFile(code, { relativePath: 'src/server.ts' }), makeProject()).map(f => f.line)
+    const express = "import express from 'express'\nconst app = express()\n"
+    expect(check(express + "app.post('/users', async (req, res) => { await db.users.insert(req.body) })")).toEqual([3])
+    expect(check(express + "app.post('/users', async (req, res) => { await db.users.insert(User.parse(req.body)) })")).toEqual([])
+    expect(check(express + "app.post('/users', async (req, res) => {\n  // TODO: validate with z.object\n  await db.users.insert(req.body) })")).toEqual([5])
+    expect(check("import { Hono } from 'hono'\nconst app = new Hono()\napp.post('/users', zValidator('json', User), async (c) => { await db.users.insert(await c.req.json()) })")).toEqual([])
+    expect(check("export const save = (req) => db.users.insert(req.body)")).toEqual([])
+  })
 })

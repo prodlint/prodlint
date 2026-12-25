@@ -26,7 +26,7 @@ describe('secrets rule', () => {
   })
 
   it('detects AWS access key', () => {
-    const file = makeFile(`const id = "AKIAIOSFODNN7EXAMPLE"`)
+    const file = makeFile(`const id = "${'AKIA' + 'Q7RZ2MVT9KXB4LWD'}"`)
     const findings = secretsRule.check(file, project)
     expect(findings).toHaveLength(1)
     expect(findings[0].message).toContain('AWS access key')
@@ -90,7 +90,7 @@ describe('secrets rule', () => {
   })
 
   it('detects Slack webhook URL', () => {
-    const file = makeFile(`const u = "https://hooks.slack.com/services/EXAMPLE_FAKE_WEBHOOK_PATH_1234567890"`)
+    const file = makeFile(`const url = "https://hooks.slack.com/services/${'T0A7K2M9Q' + '/B04R8XW1Z/' + 'kq3VtY7mB2nR9sLx5cHd8wPz'}"`)
     const findings = secretsRule.check(file, project)
     expect(findings.some(f => f.message.includes('Slack webhook URL'))).toBe(true)
   })
@@ -114,7 +114,7 @@ describe('secrets rule', () => {
   })
 
   it('detects PEM private key block', () => {
-    const file = makeFile(`const pem = \`-----BEGIN RSA PRIVATE KEY-----\``)
+    const file = makeFile(`const pem = \`-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7MhgwMbRvI0MBZhpI\``)
     const findings = secretsRule.check(file, project)
     expect(findings[0].message).toContain('private key')
   })
@@ -205,5 +205,56 @@ describe('secrets rule', () => {
     const findings = secretsRule.check(file, project)
     expect(findings).toHaveLength(1)
     expect(findings[0].message).toBe('Hardcoded JWT detected')
+  })
+
+  const severities = (code: string, relativePath = 'lib/db.ts') => secretsRule.check(makeFile(code, { relativePath }), project).map(f => f.severity)
+
+  it.each([
+    ['a database on this machine', "const url = 'postgresql://postgres:postgres@localhost:5432/app'"],
+    ['a password from a variable', 'const url = `postgres://${user}:${password}@db.example.com/app`'],
+    ["a placeholder's password", "const url = 'postgresql://postgres:[YOUR-PASSWORD]@db.abc.supabase.co:5432/postgres'"],
+    ["AWS's own example", `const id = '${'AKIA' + 'IOSFODNN7EXAMPLE'}'`],
+    ['a key that says it is not one', "const key = 'sb_secret_placeholder_do_not_use'"],
+    ['a key cut short', "const hint = 'sk_test_51234567890abcdef...'"],
+    ['a key of one character', `const key = 'ghp_${'A'.repeat(36)}'`],
+    ["a key's header, with no key", "const pem = raw.replace('-----BEGIN PRIVATE KEY-----', '')"],
+  ])('passes %s', (_, code) => {
+    expect(severities(code)).toEqual([])
+  })
+
+  it('rates a connection string by its password and its host', () => {
+    expect(severities("const url = 'postgres://admin:s3cr3tP4ss@db.acme.io:5432/app'")).toEqual(['critical'])
+    expect(severities("const url = 'postgres://postgres:postgres@db.acme.io:5432/app'")).toEqual(['warning'])
+    expect(severities("const url = 'mongodb://svc:s3cr3tP4ss@mongo:27017/app'")).toEqual(['warning'])
+  })
+
+  it("warns of a test's own keys, and not of a live one", () => {
+    expect(severities("const key = 'sk_test_confidential'", 'src/a.test.ts')).toEqual(['warning'])
+    expect(severities(`const key = 'sk_live_${'4eC39HqLyjWDarjtT1zdp7dc'}'`, 'src/a.test.ts')).toEqual(['critical'])
+  })
+
+  it.each([
+    ['a camelCase name', "const config = { apiKey: 'k8s9d7f6g5h4j3k2l1qp' }"],
+    ['a constant', "const JWT_SECRET = 'k8s9d7f6g5h4j3k2l1qpwo'"],
+    ['OpenRouter', `const key = '${'sk-or-' + 'v1-' + '3f9a1c7e5b2d8046'.repeat(4)}'`],
+    ['Resend', `const key = '${'re_' + 'Jx8Kd92m' + '_4NvQpWz7LtYbRc3HsGfEa5U1i'}'`],
+    ['a webhook', `const key = '${'whsec_' + 'Jx8Kd92m4NvQpWz7LtYbRc3HsGfEa5U1'}'`],
+  ])('knows the key of %s, once', (_, code) => {
+    expect(severities(code)).toEqual(['critical'])
+  })
+
+  it.each([
+    "const apiKey = 'your-api-key-goes-here-1234'", "const apiKeyName = { apiKey: 'NEXT_PUBLIC_SUPABASE_KEY_2' }", "const t = { accessToken: 'settings.integrations.accessToken' }",
+    "const secretKey = 'super-secret-development-key'",
+  ])('leaves %s', (code) => {
+    expect(severities(code)).toEqual([])
+  })
+
+  it("leaves a test's own secret, and reads the .env files made to be committed", () => {
+    expect(severities("const JWT_SECRET = 'k8s9d7f6g5h4j3k2l1qpwo'", 'src/a.test.ts')).toEqual([])
+    const env = (relativePath: string) => secretsRule.check(makeFile(`OPENAI_API_KEY=sk-proj-${'Ab3dE6gH9jK2mN5pQ8sT1vW4'}`, { relativePath, ext: 'env' }), project).length
+    expect(env('.env.example')).toBe(1)
+    // The developer's own, which .gitignore keeps out: env-exposure checks that it does
+    expect(env('.env')).toBe(0)
   })
 })
