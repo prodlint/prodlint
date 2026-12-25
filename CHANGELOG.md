@@ -6,38 +6,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
-### Security
-- **A scanned repo could run its own code in the GitHub Action.** The Action ran `npx` inside the
-  repo it scans, and npm obeys that folder's `.npmrc` and `node_modules`. A pull request could use
-  either to run code on the runner, or to hand back a clean result and pass the check. The token a
-  fork gets under `pull_request` is read-only, but under `pull_request_target`, or in a job with
-  secrets, this was serious. The scanner now runs from an empty folder. **If npm gets its registry
-  from the repo's `.npmrc`,** set `NPM_CONFIG_REGISTRY` on the job, or use the user-level `.npmrc`.
-  - **`npx prodlint` by hand** has the same problem inside a repo you don't trust, and so does the
-    MCP server. The README says how to run it from elsewhere, and its SARIF example now does.
-- **A repo could hang the scan.** Two links to their own folder made the search for nested
-  `package.json` files endless, and a `matcher` in `middleware.ts` could hold a regex that never
-  finishes. Links aren't followed there now, and a matcher that takes over 250 ms counts as one
-  that can't be read. Two checks that slowed to a crawl on a long line are linear now: a session
-  check in `server-action-auth`, and `sql-injection`'s search for a `+`.
-- **A repo's links and workspace globs could reach outside it.** `package.json`, `tsconfig.json`,
-  the middleware and the workspaces' manifests are now read like source files: not through a link
-  that leaves the project, not over 1 MB. A workspace glob like `../*` or `/usr/**` is ignored.
-- **A website could hang or crash `--web` and the `scan-web` tool.** A 50 KB page that repeats an
-  unclosed `<script type="application/ld+json"` took 41 seconds in one regex, and a page may be
-  5 MB. A redirect to `http://%ff@host/` ended the process, and with it the MCP server. A redirect
-  whose own body never ends kept downloading after the report and kept the CLI from exiting.
-- **Text from a repo or a site is printed on one line, as text.** File names, import names and
-  headers could carry newlines and escape codes into the terminal, a CI log, where a line that
-  starts with `::error` is a command, or an AI agent's context. The pretty and `--summary` reports
-  and the text the MCP tools return now write them out (`\n`, `\u001b`). `scan-web` cuts a quoted header at 200
-  characters. `--json` and `--sarif` are unchanged: they always escaped them.
-- **The MCP `scan` tool followed a link out of the folder it's limited to.** It now checks where
-  the path really leads.
-- **Dependencies:** updated `package-lock.json`, which clears every advisory against it
-  (in `cross-spawn`, `hono`, `@hono/node-server` and `vite`). A fresh install already got the fixed
-  versions, and prodlint doesn't load the affected code.
-
 ### Added
 - **Express, Hono, Fastify and Koa apps are checked.** Only Next.js routes were: an Express app with
   an open `DELETE /api/users/:id` and an unverified Stripe webhook scored 100. `auth-checks`,
@@ -46,9 +14,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   `app.use()` or a hook before it, in a plugin's options or in the handler. An open route that
   changes something is critical. It's info where the check may be out of sight: the handler is in
   another file, or another file puts a check in front of its routers.
-
-### Changed
-- **A release needs its tag's commit to be on master.** `release.yml` checks before it builds.
 
 ### Fixed
 - **Problems that went unseen.** **Scan results will change:** these add findings, some of them
@@ -367,6 +332,45 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
     which is mostly plugins written in plain JavaScript. `.contains()` is reported there as
     before.
   - **Scan results may change:** fewer `hallucinated-api` warnings in Obsidian plugins.
+- **`sql-injection` slowed to a crawl on a long line** of SQL keywords and spaces: 13 seconds for 8 KB. Its search
+  for a `+` after a statement is linear in the line now.
+
+## [0.10.9] - 2026-12-25
+
+### Security
+- **A scanned repo could run its own code in the GitHub Action.** The Action ran `npx` inside the
+  repo it scans, and npm obeys that folder's `.npmrc` and `node_modules`. A pull request could use
+  either to run code on the runner, or to hand back a clean result and pass the check. The token a
+  fork gets under `pull_request` is read-only, but under `pull_request_target`, or in a job with
+  secrets, this was serious. The scanner now runs from an empty folder. **If npm gets its registry
+  from the repo's `.npmrc`,** set `NPM_CONFIG_REGISTRY` on the job, or use the user-level `.npmrc`.
+  - **`npx prodlint` by hand** has the same problem inside a repo you don't trust, and so does the
+    MCP server. The README says how to run it from elsewhere, and its SARIF example now does.
+- **A repo could hang the scan.** Two links to their own folder made the search for nested
+  `package.json` files endless, and a `matcher` in `middleware.ts` could hold a regex that never
+  finishes. Links aren't followed there now, and a matcher that takes over 250 ms counts as one
+  that can't be read. A session check in `server-action-auth` that slowed to a crawl on a long
+  line is linear too.
+- **A repo's links and workspace globs could reach outside it.** `package.json`, `tsconfig.json`,
+  the middleware and the workspaces' manifests are now read like source files: not through a link
+  that leaves the project, not over 1 MB. A workspace glob like `../*` or `/usr/**` is ignored.
+- **A website could hang or crash `--web` and the `scan-web` tool.** A 50 KB page that repeats an
+  unclosed `<script type="application/ld+json"` took 41 seconds in one regex, and a page may be
+  5 MB. A redirect to `http://%ff@host/` ended the process, and with it the MCP server. A redirect
+  whose own body never ends kept downloading after the report and kept the CLI from exiting.
+- **Text from a repo or a site is printed on one line, as text.** File names, import names and
+  headers could carry newlines and escape codes into the terminal, a CI log, where a line that
+  starts with `::error` is a command, or an AI agent's context. The pretty and `--summary` reports
+  and the text the MCP tools return now write them out (`\n`, `\u001b`). `scan-web` cuts a quoted header at 200
+  characters. `--json` and `--sarif` are unchanged: they always escaped them.
+- **The MCP `scan` tool followed a link out of the folder it's limited to.** It now checks where
+  the path really leads.
+- **Dependencies:** updated `package-lock.json`, which clears every advisory against it
+  (in `cross-spawn`, `hono`, `@hono/node-server` and `vite`). A fresh install already got the fixed
+  versions, and prodlint doesn't load the affected code.
+
+### Changed
+- **A release needs its tag's commit to be on master.** `release.yml` checks before it builds.
 
 ## [0.10.8] - 2026-11-10
 
