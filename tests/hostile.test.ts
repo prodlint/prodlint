@@ -208,6 +208,20 @@ describe('time and memory grow with the file', () => {
   }, 60_000)
 })
 
+// Large and not hostile: reading a thing once for each route or line would take it past the limit, and fail the scan
+describe('a large file is read to its end', () => {
+  const DELETES = '(q, s) => { db.user.delete(q.params.id) }'
+  it.each<[string, Record<string, string>]>([
+    ['a handler in a wrapper of many things', { 'app.js': `${EX}const h = wrap(${DELETES}, ${'a,'.repeat(3000)}a)\n${"app.delete('/x',h)\n".repeat(5000)}` }],
+    ['middleware of many routes', { 'app.js': `${EX}const m = (q, s, n) => { ${'x();'.repeat(5000)} n() }\n${`app.delete('/x', m, ${DELETES})\n`.repeat(2000)}` }],
+    ['many files that name what they check by what came before', Object.fromEntries(Array.from({ length: 20 }, (_, n) => [`app/api/r${n}/route.ts`, `export async function DELETE(req) { const v0 = a + b; ${repeat(60, i => `const v${i + 1} = f(v${i}, v${i}) || v${i};`)} if (!v60) return new Response(null, { status: 401 }); await db.x.delete(1) }`]))],
+  ])('%s', async (_, files) => {
+    const { findings } = await scanFiles({ 'package.json': EXPRESS, ...files })
+    expect(findings.filter(f => /couldn't read/.test(f.message))).toEqual([])
+    expect(findings.filter(f => f.ruleId === 'auth-checks').map(f => f.severity)).toEqual(Object.keys(files).map(() => 'critical'))
+  }, 60_000)
+})
+
 describe('what is outside the project', () => {
   /** A project at a/repo, next to and under folders that aren't its own */
   const withProject = async (files: Record<string, string>, run: (root: string, dir: string) => Promise<void>) => {
