@@ -5,6 +5,8 @@ import { bindNames } from '../utils/scopes.js'
 import type { Binding } from '../utils/scopes.js'
 import { SQL_SAFE_ORMS } from '../utils/frameworks.js'
 import { packageOf } from '../utils/package-scope.js'
+import { readSqlStrings } from '../utils/sql.js'
+import type { TakesIn } from '../utils/sql.js'
 import type { Node } from '@babel/types'
 
 // A statement with a + after it. In two steps: one regex for both tries every keyword of a long
@@ -719,6 +721,9 @@ export const sqlInjectionRule: Rule = {
     // Does the file's package use a safe ORM? An ORM in an example app next to it says nothing
     const usesORM = [...packageOf(project, file.relativePath).frameworks].some(f => SQL_SAFE_ORMS.has(f))
 
+    // What the strings on a line take in, from the syntax tree: read when a pattern first matches
+    let takesIn: ((line: number) => TakesIn) | undefined
+
     for (let i = 0; i < file.lines.length; i++) {
       if (isCommentLine(file.lines, i, file.commentMap)) continue
 
@@ -753,18 +758,32 @@ export const sqlInjectionRule: Rule = {
 
       for (const { pattern, message } of SQL_INJECTION_PATTERNS) {
         if (pattern.test(line)) {
-          // If the package uses an ORM that parameterizes by default, downgrade to warning
-          const severity = usesORM ? 'warning' as const : 'critical' as const
+          // The line looks like SQL built from something. The tree says what goes into it
+          let takes: TakesIn = 'value'
+          if (tree && file.ast) {
+            try {
+              takes = (takesIn ??= readSqlStrings(file.ast.program))(lineNum)
+            } catch {
+              // Nested too deep to walk: go by the pattern
+            }
+          }
+          if (takes === 'nothing') break
+
+          // If the package uses an ORM that parameterizes by default, downgrade to warning. So is a
+          // query that takes in a table, a column or a piece of SQL: no parameter can carry those
+          const severity = usesORM || takes === 'name' ? 'warning' as const : 'critical' as const
 
           findings.push({
             ruleId: 'sql-injection',
             file: file.relativePath,
             line: lineNum,
             column: 1,
-            message,
+            message: takes === 'name' ? 'SQL query takes a table, a column or a piece of SQL from a variable — make sure it can only be one of a fixed list' : message,
             severity,
             category: 'security',
-            fix: "Use parameterized queries: db.query('SELECT * FROM users WHERE id = $1', [id])",
+            fix: takes === 'name'
+              ? 'Pick the name from a fixed list: const column = COLUMNS[sort] ?? "id". Pass values as parameters'
+              : "Use parameterized queries: db.query('SELECT * FROM users WHERE id = $1', [id])",
           })
           break // One finding per line is enough
         }

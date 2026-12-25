@@ -2,6 +2,7 @@ import fg from 'fast-glob'
 import { resolve, extname, basename } from 'node:path'
 import { buildCommentMap, blankOut } from './patterns.js'
 import { readTsconfigs } from './tsconfig.js'
+import { readBundlerAliases } from './bundler-aliases.js'
 import { parseFile } from './ast.js'
 import { readPackages, hasRateLimitPackage } from './package-scope.js'
 import { matcherExcludesApi, matcherExcludesPages } from './middleware-matcher.js'
@@ -200,6 +201,7 @@ export async function buildProjectContext(
     declaredDependencies,
     tsconfigPaths,
     tsconfigs,
+    bundlerAliases: readBundlerAliases(sources),
     hasAuthMiddleware,
     authMiddlewareExcludesApi,
     authMiddlewareExcludesPages,

@@ -191,6 +191,9 @@ src/
     patterns.ts     → Regex helpers, comment handling, suppression
     frameworks.ts   → ORM/middleware detection and whitelists
     package-scope.ts → Which package a file is in, and that package's frameworks
+    values.ts       → What a value can hold: a constant, a number, request input
+    sql.ts          → What a string of SQL takes in
+    bundler-aliases.ts → Import aliases from bundler configs
     project-files.ts → Reading a project's files without leaving it
     printable.ts    → One-line, escape-free text for reports
   web-scanner/     → Site Score (--web and the scan-web tool)

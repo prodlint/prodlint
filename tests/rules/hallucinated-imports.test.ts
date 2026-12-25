@@ -151,13 +151,13 @@ describe('hallucinated-imports rule', () => {
 
     it("allows the paths of a file's own config, and only for the files under it", () => {
       const tsconfigs: [string, TsconfigScope][] = [
-        ['apps/web', scope({ baseUrl: null, paths: new Set(['$lib', 'styled-system']) })],
+        ['apps/web', scope({ baseUrl: null, paths: new Set(['@web/lib', 'styled-system']) })],
       ]
-      const code = `import { db } from '$lib/db'\nimport { css } from 'styled-system/css'`
+      const code = `import { db } from '@web/lib/db'\nimport { css } from 'styled-system/css'`
 
       expect(messages(code, tsconfigs, { relativePath: 'apps/web/src/routes/page.ts' })).toEqual([])
       expect(messages(code, tsconfigs, { relativePath: 'apps/api/main.ts' })).toEqual([
-        'Package "$lib" is imported but not in package.json',
+        'Package "@web/lib" is imported but not in package.json',
         'Package "styled-system" is imported but not in package.json',
       ])
     })
@@ -405,5 +405,50 @@ describe('hallucinated-imports rule', () => {
     })).findings.filter(f => f.ruleId === 'hallucinated-imports')
 
     expect(findings.map(f => f.message)).toEqual(['Package "not-declared" is imported but not in package.json'])
+  })
+
+  // None of these can be a package on npm, so none can be one that was made up
+  it.each([
+    '#db', '#lib/server/x', 'bun:sqlite', 'cloudflare:workers', 'astro:content', 'virtual:pwa-register', 'jsr:@std/assert',
+    'npm:zod', 'https://esm.sh/zod', '$lib/db', '$app/stores', '~~/hooks/x', '@ui', '@utils/filePath', '{{scope}}/ui',
+  ])('passes %s, which names no npm package', (source) => {
+    for (const withAst of [true, false]) {
+      expect(hallucinatedImportsRule.check(makeFile(`import x from '${source}'`, { withAst }), makeProject())).toEqual([])
+    }
+  })
+
+  it.each(['react-codeshifter', '@acme/made-up', 'JSONStreams', 'lodash.merger/x'])('still reports %s', (source) => {
+    expect(hallucinatedImportsRule.check(makeFile(`import x from '${source}'`), makeProject())[0]).toMatchObject({ severity: 'critical' })
+  })
+
+  it('takes server-only from Next.js, which resolves it itself, and only from it', () => {
+    const file = makeFile("import 'server-only'")
+    expect(hallucinatedImportsRule.check(file, makeProject({ declaredDependencies: new Set(['next']) }))).toEqual([])
+    expect(hallucinatedImportsRule.check(file, makeProject())).toHaveLength(1)
+  })
+
+  it('knows a package by its types', () => {
+    const project = makeProject({ declaredDependencies: new Set(['@types/estree', '@types/aws-lambda', '@types/express', '@types/babel__core']) })
+    const severities = (code: string) => hallucinatedImportsRule.check(makeFile(code), project).map(f => f.severity)
+    expect(severities("import type { Node } from 'estree'")).toEqual([])
+    expect(severities("import { type NodePath } from '@babel/core'")).toEqual([])
+    // Nothing but types, so TypeScript drops the import with or without the word
+    expect(severities("import { Handler } from 'aws-lambda'")).toEqual([])
+    // The code isn't declared, but the package isn't made up
+    expect(severities("import express from 'express'")).toEqual(['warning'])
+    expect(severities("import type { X } from 'not-declared'")).toEqual(['warning'])
+    // A type import first doesn't vouch for the real one after it
+    expect(severities("import type { X } from 'express'\nimport express from 'express'")).toEqual(['warning'])
+  })
+
+  it('reads what a project declares besides its dependencies', async () => {
+    const { findings } = await scanFiles({
+      'package.json': JSON.stringify({ name: 'my-lib', optionalDependencies: { fsevents: '1.0.0' } }),
+      'vite.config.ts': "export default { resolve: { alias: { '@shared': './shared', '@app/*': './app/*' } } }",
+      'webpack.config.js': "module.exports = { resolve: { alias: [{ find: '@legacy', replacement: './legacy' }] } }",
+      'deno.json': '{ "imports": { "std/": "https://deno.land/std/" } }',
+      'a.ts': ['my-lib/sub', 'fsevents', '@shared/x', '@app/y', '@legacy/z', 'std/http', '@unknown/x'].map((s, i) => `import a${i} from '${s}'`).join('\n'),
+    })
+    expect(findings.filter(f => f.ruleId === 'hallucinated-imports').map(f => f.message)).toEqual(['Package "@unknown/x" is imported but not in package.json'])
   })
 })

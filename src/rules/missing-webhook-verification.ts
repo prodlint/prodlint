@@ -18,6 +18,11 @@ const VERIFICATION_PATTERNS = [
   /webhook-secret/i,
 ]
 
+// A library's handler, which checks the signature itself: createNextWebhookHandler({ secret, … })
+const LIBRARY_HANDLER = /\b(?:create|make|build|with)\w*Webhook\w*\s*\(/
+// A route for the user's own webhook settings: whoever signs in calls it, not a service
+const ASKS_USER = /\bauth\(\)|\b(?:getServerSession|currentUser|require(?:User|Auth|Session|Admin))\s*\(/
+
 export const missingWebhookVerificationRule: Rule = {
   id: 'missing-webhook-verification',
   name: 'Missing Webhook Verification',
@@ -32,7 +37,7 @@ export const missingWebhookVerificationRule: Rule = {
     if (!WEBHOOK_PATH.test(file.relativePath)) return []
 
     const hasVerification = VERIFICATION_PATTERNS.some(p => p.test(file.content))
-    if (hasVerification) return []
+    if (hasVerification || LIBRARY_HANDLER.test(file.content) || ASKS_USER.test(file.content)) return []
 
     let handlerLine = 1
     for (let i = 0; i < file.lines.length; i++) {

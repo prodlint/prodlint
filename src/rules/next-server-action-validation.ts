@@ -14,6 +14,9 @@ const VALIDATION_PATTERNS = [
   /\.safeParseAsync\s*\(/,
 ]
 
+// Checked by hand: if (typeof name !== 'string' || name.length > 80) return
+const CHECKED_BY_HAND = /\btypeof\s+\w+\s*!==?\s*['"]string['"]/
+
 export const nextServerActionValidationRule: Rule = {
   id: 'next-server-action-validation',
   name: 'Next.js Server Action Validation',
@@ -50,7 +53,7 @@ export const nextServerActionValidationRule: Rule = {
       line: reportLine,
       column: 1,
       message: 'Server action reads formData without schema validation — unvalidated user input',
-      severity: 'critical',
+      severity: CHECKED_BY_HAND.test(file.content) ? 'info' : 'critical',
       category: 'security',
       fix: 'Validate with Zod: const data = schema.safeParse(Object.fromEntries(formData))',
     }]

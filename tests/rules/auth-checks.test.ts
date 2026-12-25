@@ -483,4 +483,40 @@ describe('auth-checks when the auth middleware matcher excludes /api', () => {
     expect(await severities({ ...route, 'proxy.ts': proxy })).toEqual(['info'])
     expect(await severities({ ...route, 'proxy.ts': proxy + config })).toEqual(['critical'])
   })
+
+  const severities = (code: string, relativePath = 'app/api/notes/route.ts') =>
+    authChecksRule.check(makeFile(code, { relativePath }), makeProject()).map(f => f.severity)
+
+  // What the README of an auth library, or a project's own lib/auth, calls it
+  it.each([
+    'await currentUser()', 'await requireUser()', 'await requireAdmin()', 'await verifySession(req)', 'await getCurrentUser(req)',
+    'await getUser()', 'await validateRequest()', 'await checkAuth(req)', 'assertAuthenticated(req)', "await requireRole('admin')",
+    "await getCurrentUser(req.headers.get('cookie'))", 'await lib.getSessionUser(await cookies())',
+    "req.headers.get('x-cron-secret')", "req.nextUrl.searchParams.get('secret')",
+  ])('passes a handler that calls %s', (guard) => {
+    expect(severities(`export async function DELETE(req) {\n  const who = ${guard}\n  if (!who) return deny()\n  await db.note.delete({ where: { id: 1 } })\n}`)).toEqual([])
+  })
+
+  it('follows a handler into the functions of its file', () => {
+    expect(severities('function allowed(req) { return requireUser(req) }\nexport const POST = async (req) => { if (await allowed(req)) await save() }')).toEqual([])
+  })
+
+  // The same words, about something else
+  it.each([
+    'await getUser(id)', 'await getUser({ id })', 'await validateUser(body)', 'validateRequest(schema, body)', 'checkUserInput(body)',
+    'await createSession(user)', 'await findUserByEmail(email)', "req.headers.get('x-request-id')", "searchParams.get('page')",
+  ])('still flags a handler that only calls %s', (call) => {
+    expect(severities(`export async function DELETE(req) {\n  const x = ${call}\n  await db.note.delete({ where: { id: 1 } })\n}`)).toEqual(['critical'])
+  })
+
+  it("doesn't let one handler's check cover another", () => {
+    const code = 'export async function GET(req) { return list(await requireUser(req)) }\nexport async function DELETE(req) { await db.note.delete({ where: { id: 1 } }) }'
+    expect(severities(code)).toEqual(['critical'])
+  })
+
+  it('rates a public form as info', () => {
+    const code = 'export async function POST(req) { await send(await req.json()) }'
+    expect(severities(code, 'app/api/contact/route.ts')).toEqual(['info'])
+    expect(severities(code, 'app/api/contracts/route.ts')).toEqual(['critical'])
+  })
 })

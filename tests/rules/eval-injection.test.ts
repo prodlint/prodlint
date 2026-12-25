@@ -47,4 +47,21 @@ describe('eval-injection rule', () => {
     const findings = evalInjectionRule.check(file, project)
     expect(findings).toHaveLength(0)
   })
+
+  const severities = (code: string) => evalInjectionRule.check(makeFile(code), makeProject()).map(f => f.severity)
+
+  it.each([
+    'await redis.eval(script, 1, key)', "await page.$eval('h1', el => el.textContent)", "const help = 'never call eval() here'",
+    "import { Function } from 'sst/constructs'\nnew Function(stack, 'Fn', {})", "page.setTimeout('x' in options ? 1 : 2)",
+  ])('passes %s', (code) => {
+    expect(severities(code)).toEqual([])
+  })
+
+  it.each(['eval(input)', 'window.eval(input)', 'new Function(body)()', "setTimeout('run(' + id + ')', 10)", 'setTimeout(`run(${id})`, 10)'])('still flags %s as critical', (code) => {
+    expect(severities(code)).toEqual(['critical'])
+  })
+
+  it('warns of code that is all in the source', () => {
+    expect(severities("const load = new Function('path', 'return import(path)')")).toEqual(['warning'])
+  })
 })

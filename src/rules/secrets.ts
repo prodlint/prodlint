@@ -1,5 +1,5 @@
 import type { Rule, Finding, FileContext, ProjectContext } from '../types.js'
-import { isCommentLine } from '../utils/patterns.js'
+import { isCommentLine, isTestFile } from '../utils/patterns.js'
 
 /**
  * What an HS256 JWT is, from its `role` claim. Supabase's legacy API keys are such JWTs:
@@ -17,6 +17,9 @@ function nameJwt(token: string): string | null {
   }
   return 'JWT'
 }
+
+const PRIVATE_KEY = 'private key'
+const CONNECTION_STRING = 'database connection string with credentials'
 
 const SECRET_PATTERNS: {
   name: string
@@ -48,9 +51,45 @@ const SECRET_PATTERNS: {
   { name: 'Hugging Face token', pattern: /hf_[a-zA-Z0-9]{34,}/ },
   { name: 'Groq API key', pattern: /gsk_[a-zA-Z0-9]{40,}/ },
   // Structural / high-signal
-  { name: 'private key', pattern: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----/ },
-  { name: 'database connection string with credentials', pattern: /(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?):\/\/[^\s:@/]+:[^\s@/]{3,}@/ },
+  { name: PRIVATE_KEY, pattern: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----/ },
+  { name: CONNECTION_STRING, pattern: /(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?):\/\/[^\s:@/]+:[^\s@/]{3,}@/ },
 ]
+
+// What a key in the docs says about itself: AKIAIOSFODNN7EXAMPLE, sb_secret_placeholder_do_not_use
+const SAYS_SAMPLE = /example|placeholder|dummy|fake|sample|changeme|redacted|your[-_]|not[-_]a[-_]real|do[-_]not[-_]use|x{5,}/i
+// Typed, not generated: AAAAAAAA
+const TYPED = /(.)\1{7,}/
+
+/** Whether a key can't be a real one: it says so, it's typed by hand, or it's cut short with dots */
+function isSampleKey(key: string, after: string): boolean {
+  return SAYS_SAMPLE.test(key) || TYPED.test(key) || /^(?:\.{2,}|…|\*{2,}|<)/.test(after)
+}
+
+// The passwords of a development database and of the docs, none of them worth stealing
+const NO_PASSWORD = /^(?:password|passwd|pass|pwd|secret|postgres|postgresql|mysql|mongo|mongodb|redis|root|admin|user|test|example|changeme|app|dev|local)$/i
+const THIS_MACHINE = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|host\.docker\.internal)$/i
+
+/**
+ * How bad the credentials in a connection string are, or null for none at all: a database on the
+ * developer's own machine, a password that's a `${}` or a placeholder. What's left of the docs'
+ * own words for it (postgres:postgres@db.internal), or of a name only a local network knows
+ * (user:pass@db), is a warning
+ */
+function rateConnection(url: string, rest: string): 'critical' | 'warning' | null {
+  const password = url.slice(url.indexOf('://') + 3, -1).replace(/^[^:]*:/, '')
+  const host = /^(?:\[[^\]]*\]|[^\s:/?'"`,]*)/.exec(rest)?.[0] ?? ''
+  if (THIS_MACHINE.test(host) || /\$\{|[<>[\]*{}]|x{3,}/i.test(password) || /\$\{|[<>*{}]|x{3,}/i.test(host)) return null
+  if (SAYS_SAMPLE.test(password)) return null
+  return NO_PASSWORD.test(password) || !host.includes('.') ? 'warning' : 'critical'
+}
+
+/** Whether a key follows its header, on the line or the next: code that reads a key names one too */
+function hasKeyBody(lines: string[], at: number, column: number): boolean {
+  const after = lines[at].slice(column) + '\n' + (lines[at + 1] ?? '') + '\n' + (lines[at + 2] ?? '')
+  return /[A-Za-z\d+/=]{40,}|(?:\\n|\n)\s*['"`]?MII[A-Za-z\d+/]/.test(after.replace(/-----(?:BEGIN|END)[A-Z ]*-----/g, ''))
+}
+
+const TEST_DATA = new Set(['Stripe test key', 'JWT', PRIVATE_KEY, CONNECTION_STRING])
 
 export const secretsRule: Rule = {
   id: 'secrets',
@@ -62,6 +101,7 @@ export const secretsRule: Rule = {
 
   check(file: FileContext, _project: ProjectContext): Finding[] {
     const findings: Finding[] = []
+    const inTest = isTestFile(file.relativePath)
 
     for (let i = 0; i < file.lines.length; i++) {
       const line = file.lines[i]
@@ -74,13 +114,20 @@ export const secretsRule: Rule = {
         if (match) {
           const reported = nameMatch ? nameMatch(match[0]) : name
           if (!reported) continue
+          const after = line.slice(match.index + match[0].length)
+          let severity: 'critical' | 'warning' | null = 'critical'
+          if (name === CONNECTION_STRING) severity = rateConnection(match[0], after)
+          else if (name === PRIVATE_KEY ? !hasKeyBody(file.lines, i, match.index + match[0].length) : isSampleKey(match[0], after)) severity = null
+          if (!severity) continue
+          // A test's own key or database, which opens nothing. A live key there is as leaked as anywhere
+          if (inTest && TEST_DATA.has(name)) severity = 'warning'
           findings.push({
             ruleId: 'secrets',
             file: file.relativePath,
             line: i + 1,
             column: match.index + 1,
             message: `Hardcoded ${reported} detected`,
-            severity: 'critical',
+            severity,
             category: 'security',
             fix: 'Move the secret to an environment variable and access via process.env.SECRET_NAME',
           })

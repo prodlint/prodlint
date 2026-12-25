@@ -56,4 +56,11 @@ describe('missing-webhook-verification rule', () => {
     const findings = missingWebhookVerificationRule.check(file, project)
     expect(findings).toHaveLength(0)
   })
+
+  it("leaves a library's handler, and a route for the user's own webhook settings", () => {
+    const count = (code: string) => missingWebhookVerificationRule.check(makeFile(code, { relativePath: 'app/api/webhooks/route.ts' }), makeProject()).length
+    expect(count("import { createNextWebhookHandler } from '@pay/sdk'\nexport const POST = createNextWebhookHandler({ secret, handlers })")).toBe(0)
+    expect(count('export async function POST(req) { const session = await auth(); if (!session) return deny(); await db.hook.create({ data: await req.json() }) }')).toBe(0)
+    expect(count('export async function POST(req) { const event = await req.json(); await handle(event) }')).toBe(1)
+  })
 })

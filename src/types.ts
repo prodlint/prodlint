@@ -44,6 +44,8 @@ export interface ProjectContext {
    * config's `paths`, which apply to every file
    */
   tsconfigs?: Map<string, TsconfigScope>
+  /** The import prefixes a bundler's config gives a folder: resolve.alias of Vite or webpack */
+  bundlerAliases?: Set<string>
   hasAuthMiddleware: boolean
   /** The auth middleware's `config.matcher` keeps it off /api, so it doesn't cover API routes */
   authMiddlewareExcludesApi?: boolean

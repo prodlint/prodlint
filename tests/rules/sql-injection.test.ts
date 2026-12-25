@@ -904,8 +904,8 @@ describe('sql-injection rule', () => {
           'await prisma.$executeRawUnsafe(sql, id)',
         ].join('\n')
         expect(found(spread)).toEqual([])
-        // Handed to nothing of Prisma's, it's the patterns' as before
-        leftToPatterns(constant + 'await db.run(sql, id)', 1)
+        // Handed to anything else, it's as constant
+        expect(found(constant + 'await db.run(sql, id)')).toEqual([])
       })
 
       it.each([
@@ -1003,11 +1003,10 @@ describe('sql-injection rule', () => {
           'const rows = await prisma.$queryRawUnsafe(`SELECT * FROM users WHERE id IN (${inner})`)',
         ].join('\n')
         expect(lines(built)).toEqual(['1 warning', '2 critical'])
-        expect(lines(built, project)).toEqual(['1 critical', '2 critical'])
-        // Nor one that nothing of Prisma's takes in: both lines are the patterns', as before
-        const elsewhere = code.replace('prisma.$executeRawUnsafe', 'db.run')
-        expect(lines(elsewhere)).toEqual(['2 warning', '3 warning'])
-        expect(lines(elsewhere, project)).toEqual(['2 critical', '3 critical'])
+        // ...and a table's name is a warning there, with an ORM listed or not
+        expect(lines(built, project)).toEqual(['1 warning', '2 critical'])
+        // Handed to anything else, they're as constant
+        expect(found(code.replace('prisma.$executeRawUnsafe', 'db.run'))).toEqual([])
       })
 
       it('passes it handed to the tags called as functions, and to Prisma.raw()', () => {

@@ -1,13 +1,16 @@
 import type { Rule, Finding, FileContext, ProjectContext } from '../types.js'
 import type { Node, Program } from '@babel/types'
-import { unwrapExpression } from '../utils/ast.js'
-import { isApiRoute, isCommentLine, saysAuth, saysNoAuth } from '../utils/patterns.js'
+import { subtreeContains, unwrapExpression } from '../utils/ast.js'
+import { calledName } from '../utils/values.js'
+import { isApiRoute, isCommentLine, nameWords, saysAuth, saysNoAuth } from '../utils/patterns.js'
 
 // Routes that typically don't need auth
 const AUTH_EXEMPT_PATTERNS = [
   /auth/i,
   /login/i,
   /signup/i,
+  /log-?out|sign-?(?:in|out)/i,
+  /csp-?report/i,
   /register/i,
   /callback/i,
   /webhook/i,
@@ -46,6 +49,39 @@ const AUTH_PATTERNS = [
   /cookies\(\).*auth/s,
 ]
 
+// Calls that check who's asking, which the patterns above don't know. By the whole name, in the
+// handler's own code or in what it calls in the file, so a mention elsewhere doesn't count.
+// A check: requireUser(), verifySession(req), checkAuth(req), assertAdmin(), validateRequest()
+const CHECKS_CALLER = /^(?:require|assert|ensure|must|check|verify|validate|enforce|guard|protect)\w*(?:User|Admin|Owner(?:ship)?|Roles?|Permissions?|Member(?:ship)?|Access|LoggedIn|SignedIn|Auth|Authenticated|Authorized|Authorization|Session|Request|ApiKey|Token|Signature)(?:OrThrow|OrRedirect|FromRequest)?$|^(?:authorize|authorise)\w*$/
+// ...not of what was sent: validateRequest(schema, body), checkUserInput() and verifyUserEmail() check that
+const LOOKS_UP_CALLER = /^(?:current(?:User|Session)|(?:get|fetch|load|read|use|decrypt|find)(?:Current|LoggedIn|Authenticated|Authed|Signed|SignedIn|Session|Server|App|Request|Active)?(?:User|Viewer|Me|Member|Session)(?:Id|Session)?(?:From(?:Request|Req|Server|Session|Cookies?|Headers?|Token))?(?:OrThrow|OrRedirect|OrFail|OrNull)?)$/
+// What a look-up of the caller is handed, if anything: getUser(req), getSession(await cookies())
+const REQUEST_NAME = /^(?:_?req|_?request|headers?|cookies?|cookieStore|ctx|context|c|event)$/
+// A header or a query value that only a caller with the secret can send
+const SECRET_NAME = /secret|api[-_]?key|token|signature|hmac|password/i
+
+// A form that's open to the public, by a word in the route's path
+const PUBLIC_FORM = /^(?:contact|newsletter|waitlist|feedback|subscribe|unsubscribe)$/i
+
+/** Whether a call asks who's calling: a check by its name, or a look-up of the caller */
+function checksCaller(node: Node): boolean {
+  if (node.type !== 'CallExpression' && node.type !== 'OptionalCallExpression') return false
+  const name = calledName(node)
+  const fromRequest = node.arguments.every((argument) => {
+    let arg = unwrapExpression(argument)
+    if (arg.type === 'CallExpression') arg = unwrapExpression(arg.callee)
+    while (arg.type === 'MemberExpression') arg = arg.object
+    return arg.type === 'Identifier' && REQUEST_NAME.test(arg.name)
+  })
+  if (LOOKS_UP_CALLER.test(name)) return fromRequest
+  if (CHECKS_CALLER.test(name)) return fromRequest || !/(?:Request|Token|User|Access)$/.test(name) || /^(?:require|assert|enforce)/.test(name)
+  // headers.get('x-cron-secret'), searchParams.get('token')
+  const [key] = node.arguments
+  if (name !== 'get' && name !== 'header') return false
+  if (key?.type !== 'StringLiteral' || !SECRET_NAME.test(key.value)) return false
+  return subtreeContains(node.callee, n => n.type === 'Identifier' && /^(?:headers|header|searchParams|req|request)$/.test(n.name))
+}
+
 // HTTP methods that indicate mutations (higher risk without auth)
 const MUTATION_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
@@ -75,9 +111,11 @@ function servedUnderApi(relativePath: string): boolean {
 // has one (dub's withWorkspace from '@/lib/auth'). "admin", "token" or "key" alone don't
 // count: withSupabaseAdmin hands the handler a service-role client, withTokenLimit counts
 // LLM tokens, withIdempotencyKey dedupes requests.
+const WITH_CALLER = /^with(?:Current)?(?:User|Ownership|Owner|Roles?|Permissions?|Member(?:ship)?)$/
+
 function isAuthHelper(name: string, source: string | undefined): boolean {
   if (saysNoAuth(name)) return false
-  return saysAuth(name) || (/^with[A-Z0-9_$]/.test(name) && source !== undefined && saysAuth(source))
+  return saysAuth(name) || WITH_CALLER.test(name) || (/^with[A-Z0-9_$]/.test(name) && source !== undefined && saysAuth(source))
 }
 
 interface Handler {
@@ -121,13 +159,23 @@ function handlersFromAst(program: Program): Handler[] {
     return null
   }
 
+  // Whether a handler's code asks who's calling, itself or through the file's own functions
+  const asksCaller = (code: Node, seen: Set<string>): boolean => subtreeContains(code, (node) => {
+    if (checksCaller(node)) return true
+    if (node.type !== 'CallExpression' || node.callee.type !== 'Identifier' || seen.has(node.callee.name)) return false
+    const called = bindings.get(node.callee.name)
+    if (!called || !/Function/.test(unwrapExpression(called).type)) return false
+    seen.add(node.callee.name)
+    return asksCaller(called, seen)
+  })
+
   const classify = (node: Node, seen: Set<string>): Verdict => {
     node = unwrapExpression(node)
     switch (node.type) {
       case 'FunctionDeclaration':
       case 'FunctionExpression':
       case 'ArrowFunctionExpression':
-        return LOCAL
+        return asksCaller(node, new Set()) ? AUTHED : LOCAL
       case 'Identifier': {
         // export const PUT = PATCH, export { handler as GET }; an imported handler's code is elsewhere
         const bound = bindings.get(node.name)
@@ -158,7 +206,7 @@ function handlersFromAst(program: Program): Handler[] {
     if (st.type === 'ExportNamedDeclaration') {
       const decl = st.declaration
       if (decl?.type === 'FunctionDeclaration') {
-        if (decl.id && HANDLER_METHODS.has(decl.id.name)) add(decl.id.name, st, LOCAL)
+        if (decl.id && HANDLER_METHODS.has(decl.id.name)) add(decl.id.name, st, classify(decl, new Set()))
       } else if (decl?.type === 'VariableDeclaration') {
         for (const d of decl.declarations) {
           if (d.id.type === 'Identifier' && HANDLER_METHODS.has(d.id.name)) {
@@ -312,11 +360,15 @@ export const authChecksRule: Rule = {
     // Middleware auth covers the route, unless its matcher keeps it off /api
     const middlewareSkipsRoute = project.hasAuthMiddleware && project.authMiddlewareExcludesApi === true && servedUnderApi(file.relativePath)
     const middlewareAuth = project.hasAuthMiddleware && !middlewareSkipsRoute
+    const publicForm = file.relativePath.split('/').some(part => nameWords(part).some(word => PUBLIC_FORM.test(word)))
 
     // Determine severity based on context
     let severity: 'critical' | 'warning' | 'info'
     if (middlewareAuth) {
       // Middleware handles auth — just an informational note
+      severity = 'info'
+    } else if (publicForm) {
+      // A contact form's route is meant for everyone
       severity = 'info'
     } else if (exposed.some(h => h.local && MUTATION_METHODS.has(h.method)) && !TRPC_ROUTE.test(file.content)) {
       // Mutation route without any auth middleware — high confidence risk

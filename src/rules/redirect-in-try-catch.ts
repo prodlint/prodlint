@@ -1,7 +1,8 @@
 import type { Rule, Finding, FileContext, ProjectContext } from '../types.js'
 import { isTestFile, blankOut, closingBrace } from '../utils/patterns.js'
 import { walkAST, subtreeContains } from '../utils/ast.js'
-import type { Node, CatchClause } from '@babel/types'
+import { bindNames } from '../utils/scopes.js'
+import type { Node, CatchClause, Program } from '@babel/types'
 
 // Next's helpers for letting its redirect error through a catch block
 const RETHROW_HELPERS = /^(?:unstable_rethrow|isRedirectError|isNextRouterError)$/
@@ -26,6 +27,26 @@ function rethrowsRedirect(handler: CatchClause): boolean {
 function bodyRethrowsRedirect(body: string, param: string | undefined): boolean {
   if (/\b(?:unstable_rethrow|isRedirectError|isNextRouterError)\s*\(|NEXT_REDIRECT/.test(body)) return true
   return param !== undefined && new RegExp(`\\bthrow\\s+${param.replace(/\$/g, '\\$')}(?![\\w$])`).test(body)
+}
+
+// Where a redirect() that throws comes from: Next.js, SvelteKit, next-intl, or a module of the
+// project, which may pass one of those on
+const THROWS_FROM = /^(?:next\/navigation(?:\.js)?|@sveltejs\/kit|next-intl(?:\/.*)?)$|^(?:\.|@\/|~|#)/
+
+/**
+ * Whether the file shows its redirect() to be one that returns: Astro's, Remix's and React
+ * Router's give a Response, and so does one a function is handed, ({ redirect }) => redirect('/x').
+ * With nothing to say where it comes from, it's taken for one that throws
+ */
+function redirectReturns(program: Program): (call: Node) => boolean {
+  const imported = program.body.find(st => st.type === 'ImportDeclaration' &&
+    st.specifiers.some(s => s.local.name === 'redirect'))
+  if (imported?.type === 'ImportDeclaration') {
+    const returns = !THROWS_FROM.test(imported.source.value)
+    return () => returns
+  }
+  const bound = bindNames(program)
+  return callee => bound.has(callee)
 }
 
 function redirectFinding(file: FileContext, line: number, column: number): Finding {
@@ -63,11 +84,12 @@ export const redirectInTryCatchRule: Rule = {
     // NextResponse.redirect() and Response.redirect() return.
     if (file.ast) {
       try {
+        const returns = redirectReturns(file.ast.program)
         walkAST(file.ast.program, (node: Node) => {
           if (node.type !== 'TryStatement' || !node.handler || rethrowsRedirect(node.handler)) return
           walkAST(node.block, (n: Node) => {
             if (n.type !== 'CallExpression' || n.callee.type !== 'Identifier' || n.callee.name !== 'redirect') return
-            if (!n.loc || n.start == null || seen.has(n.start)) return
+            if (!n.loc || n.start == null || seen.has(n.start) || returns(n.callee)) return
             seen.add(n.start)
             findings.push(redirectFinding(file, n.loc.start.line, n.loc.start.column + 1))
           })

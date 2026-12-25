@@ -111,4 +111,40 @@ ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
     })
     expect(result.findings.filter(f => f.ruleId === 'supabase-missing-rls')).toHaveLength(0)
   })
+
+  it('reads a quoted name, with a schema or without', () => {
+    const create = 'CREATE TABLE IF NOT EXISTS "User" (id uuid);\nCREATE TABLE "public"."Post" (id uuid);\n'
+    expect(check(sql('supabase/migrations/1.sql', create)).map(f => [f.line, f.severity, f.message.split(' created')[0]])).toEqual([
+      [1, 'critical', 'Table "User"'],
+      [2, 'critical', 'Table "Post"'],
+    ])
+    const enable = 'ALTER TABLE "User" ENABLE ROW LEVEL SECURITY;\nALTER TABLE ONLY "public"."Post" ENABLE ROW LEVEL SECURITY;'
+    expect(check(sql('supabase/migrations/1.sql', create + enable))).toEqual([])
+  })
+
+  it("leaves a table the API doesn't serve: another schema, a temporary one, one in a comment", () => {
+    expect(check(sql('supabase/migrations/1.sql', [
+      'CREATE TABLE audit.events (id uuid);',
+      "EXECUTE format('CREATE TABLE audit.%I PARTITION OF audit.events', name);",
+      'CREATE TEMP TABLE scratch (id uuid);',
+      '-- CREATE TABLE old (id uuid);',
+      '/* CREATE TABLE older (id uuid); */',
+    ].join('\n')))).toEqual([])
+    // RLS on another schema's table of the same name says nothing about this one
+    expect(check(sql('supabase/migrations/1.sql', 'CREATE TABLE events (id uuid);\nALTER TABLE audit.events ENABLE ROW LEVEL SECURITY;'))).toHaveLength(1)
+  })
+
+  it('warns when a loop enables RLS for tables it works out', () => {
+    const loop = "EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);"
+    expect(check(sql('supabase/migrations/1.sql', `CREATE TABLE users (id uuid);\n${loop}`)).map(f => f.severity)).toEqual(['warning'])
+  })
+
+  it("only asks for it where Supabase's API is: not in a Drizzle app with its own server", async () => {
+    const rls = async (files: Record<string, string>) => (await scanFiles(files)).findings.filter(f => f.ruleId === 'supabase-missing-rls').length
+    const table = 'CREATE TABLE users (id uuid);'
+    expect(await rls({ 'package.json': '{ "dependencies": { "drizzle-orm": "1.0.0" } }', 'migrations/0000.sql': table })).toBe(0)
+    expect(await rls({ 'package.json': '{ "dependencies": { "@supabase/ssr": "1.0.0" } }', 'migrations/0000.sql': table })).toBe(1)
+    expect(await rls({ 'package.json': '{ "dependencies": {} }', 'supabase/migrations/0000.sql': table })).toBe(1)
+    expect(await rls({ 'package.json': '{ "dependencies": {} }', 'migrations/0000.sql': `${table}\nCREATE POLICY p ON users USING (auth.uid() = id);` })).toBe(1)
+  })
 })

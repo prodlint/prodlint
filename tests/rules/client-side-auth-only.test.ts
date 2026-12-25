@@ -49,4 +49,10 @@ localStorage.setItem('token', 'test')`, { relativePath: 'tests/auth.test.ts' })
     const findings = clientSideAuthOnlyRule.check(file, project)
     expect(findings).toHaveLength(0)
   })
+
+  it('leaves a check that the password is filled in', () => {
+    const count = (code: string) => clientSideAuthOnlyRule.check(makeFile(`'use client'\n${code}`, { relativePath: 'app/login/page.tsx' }), makeProject()).length
+    expect(count("const disabled = password === ''")).toBe(0)
+    expect(count("if (password === 'hunter2') setAdmin(true)")).toBe(1)
+  })
 })

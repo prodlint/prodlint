@@ -11,6 +11,18 @@ const IMPLICIT_PACKAGES = new Set([
   'next/router', 'next/head', 'next/app', 'next/document',
 ])
 
+// What npm takes as a package's name: lowercase in a scope, where @utils/filePath can only be an
+// alias. Without one, old packages like JSONStream have capitals
+const PACKAGE_NAME = /^(?:@[a-z\d][a-z\d._-]*\/[a-z\d._-]+|[A-Za-z\d][\w.-]*)$/
+
+// Packages DefinitelyTyped has types for that have no code of that name, or that the host provides
+const TYPES_ONLY = new Set(['aws-lambda', 'estree', 'geojson', 'hast', 'json-schema', 'mdast', 'nlcst', 'unist', 'vscode', 'xast'])
+
+const NONE = new Set<string>()
+
+// Packages that Next.js resolves itself, installed or not
+const NEXT_PROVIDES = new Set(['server-only', 'client-only'])
+
 // Line-level patterns to capture import sources
 const LINE_IMPORT_PATTERNS = [
   /from\s+['"]([^'"./][^'"]*)['"]/,
@@ -45,6 +57,20 @@ function isPathAlias(importPath: string, tsconfigPaths: Set<string>): boolean {
 }
 
 /**
+ * An import that names no npm package, so it can't be one that's missing: #db (the "imports" of
+ * package.json), bun:sqlite, cloudflare:workers, virtual:pwa and other schemes, SvelteKit's $lib,
+ * a template's {{name}}, and an alias npm wouldn't take as a name (@/x, ~x, @ui, @utils/filePath)
+ */
+function isNoPackage(pkgName: string): boolean {
+  return !PACKAGE_NAME.test(pkgName)
+}
+
+/** @types/aws-lambda for aws-lambda, @types/babel__core for @babel/core */
+function typesPackage(pkgName: string): string {
+  return `@types/${pkgName.replace(/^@/, '').replace('/', '__')}`
+}
+
+/**
  * An import the file's own tsconfig.json resolves inside the project: by its `paths`, or
  * under its `baseUrl`, where `src/settings` is src/settings.ts and `main` is main.ts
  */
@@ -69,24 +95,40 @@ export const hallucinatedImportsRule: Rule = {
     const isNonProd = isTestFile(file.relativePath) || isScriptFile(file.relativePath)
     const tsconfig = tsconfigOf(project, file.relativePath)
 
+    // Whether the project shows where an import comes from, declared in a package.json or not
+    const isKnown = (importPath: string, pkgName: string): boolean =>
+      isNoPackage(pkgName) ||
+      isPathAlias(importPath, project.tsconfigPaths) ||
+      isPathAlias(importPath, project.bundlerAliases ?? NONE) ||
+      isOwnModule(importPath, tsconfig) ||
+      isNodeBuiltin(pkgName) || pkgName === 'bun' ||
+      IMPLICIT_PACKAGES.has(importPath) || IMPLICIT_PACKAGES.has(pkgName) ||
+      project.declaredDependencies.has(pkgName) ||
+      (NEXT_PROVIDES.has(pkgName) && project.declaredDependencies.has('next')) ||
+      // A package can import itself by name, through its own "exports"
+      project.packageJson?.name === pkgName
+
     // AST-first path: precise import extraction (no template literal false positives)
     if (file.ast) {
       try {
         const imports = getImportSources(file.ast)
-        for (const { source: importPath, line } of imports) {
+        for (const { source: importPath, line, typeOnly } of imports) {
           // Skip relative imports
           if (importPath.startsWith('.') || importPath.startsWith('/')) continue
 
           const pkgName = getPackageName(importPath)
 
           if (seen.has(pkgName)) continue
-          seen.add(pkgName)
+          if (isKnown(importPath, pkgName)) {
+            seen.add(pkgName)
+            continue
+          }
 
-          if (isPathAlias(importPath, project.tsconfigPaths)) continue
-          if (isOwnModule(importPath, tsconfig)) continue
-          if (isNodeBuiltin(pkgName)) continue
-          if (IMPLICIT_PACKAGES.has(importPath) || IMPLICIT_PACKAGES.has(pkgName)) continue
-          if (project.declaredDependencies.has(pkgName)) continue
+          // Its types are declared, so the package exists. Types are all `import type` takes, and
+          // some packages (estree, aws-lambda) are nothing else
+          const hasTypes = project.declaredDependencies.has(typesPackage(pkgName))
+          if (hasTypes && (typeOnly || TYPES_ONLY.has(pkgName))) continue
+          seen.add(pkgName)
 
           findings.push({
             ruleId: 'hallucinated-imports',
@@ -94,7 +136,8 @@ export const hallucinatedImportsRule: Rule = {
             line,
             column: 1,
             message: `Package "${pkgName}" is imported but not in package.json`,
-            severity: isNonProd ? 'warning' : 'critical',
+            // A missing type is the type checker's to report: nothing is imported when it runs
+            severity: isNonProd || typeOnly || hasTypes || TYPES_ONLY.has(pkgName) ? 'warning' : 'critical',
             category: 'reliability',
             fix: 'Verify the package exists on npm. The AI may have invented this package name.',
           })
@@ -122,11 +165,7 @@ export const hallucinatedImportsRule: Rule = {
         if (seen.has(pkgName)) continue
         seen.add(pkgName)
 
-        if (isPathAlias(importPath, project.tsconfigPaths)) continue
-        if (isOwnModule(importPath, tsconfig)) continue
-        if (isNodeBuiltin(pkgName)) continue
-        if (IMPLICIT_PACKAGES.has(importPath) || IMPLICIT_PACKAGES.has(pkgName)) continue
-        if (project.declaredDependencies.has(pkgName)) continue
+        if (isKnown(importPath, pkgName)) continue
 
         findings.push({
           ruleId: 'hallucinated-imports',

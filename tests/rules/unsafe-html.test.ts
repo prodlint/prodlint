@@ -175,4 +175,38 @@ describe('unsafe-html rule', () => {
     const findings = unsafeHtmlRule.check(file, project)
     expect(findings).toHaveLength(0)
   })
+
+  const severities = (code: string) => unsafeHtmlRule.check(makeFile(code, { relativePath: 'app/page.tsx' }), makeProject()).map(f => f.severity)
+
+  it.each([
+    ['fixed text', "el.innerHTML = '<p>No items</p>'"],
+    ['nothing', "el.innerHTML = ''"],
+    ['a constant', "const CSS = 'a{}'\nconst a = <div dangerouslySetInnerHTML={{ __html: CSS }} />"],
+    ['one of a fixed list', "const ICONS = { x: '<path/>' }\nconst a = <svg dangerouslySetInnerHTML={{ __html: ICONS[name] }} />"],
+    ['a counter, as in the Vite template', 'let count = 0\nconst set = (n) => { count = n; el.innerHTML = `Count is ${count}` }'],
+    ["an image's address", "import logo from './logo.svg'\nel.innerHTML = `<img src=\"${logo}\">`"],
+    ['escaped text', 'el.innerHTML = `<p>${escapeHtml(name)}</p>`'],
+    ['no HTML', 'const props = { dangerouslySetInnerHTML: null }'],
+  ])('passes %s', (_, code) => {
+    expect(severities(code)).toEqual([])
+  })
+
+  it('rates HTML by what it is', () => {
+    expect(severities('const a = <style dangerouslySetInnerHTML={{ __html: css }} />')).toEqual(['info'])
+    expect(severities("jsx('style', { dangerouslySetInnerHTML: { __html: css } })")).toEqual(['info'])
+    expect(severities('const a = <script dangerouslySetInnerHTML={{ __html: `init(${id})` }} />')).toEqual(['warning'])
+    expect(severities('const a = <div dangerouslySetInnerHTML={{ __html: qrCodeSvg }} />')).toEqual(['warning'])
+  })
+
+  it.each([
+    'const a = <div dangerouslySetInnerHTML={{ __html: post.content }} />',
+    'const a = <div dangerouslySetInnerHTML={{ __html: marked(text) }} />',
+    'el.innerHTML = `<p>${name}</p>`',
+    "el.innerHTML = '<p>' + comment + '</p>'",
+    "const a = <style dangerouslySetInnerHTML={{ __html: searchParams.get('css') }} />",
+    "const rows = []; rows.push(name); el.innerHTML = rows.join('')",
+    "let html = ''; html = input; el.innerHTML = html",
+  ])('still flags %s as critical', (code) => {
+    expect(severities(code)).toEqual(['critical'])
+  })
 })

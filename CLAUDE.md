@@ -54,12 +54,14 @@ Rules are registered in `src/rules/index.ts`. Currently 52 rules across all 4 ca
 
 **v0.5.0 new rules**: `insecure-cookie` (security), `leaked-env-in-logs` (security), `insecure-random` (security), `next-server-action-validation` (security, critical), `missing-transaction` (reliability)
 
-**v0.7.0 AST migration**: 9 rules upgraded from regex to AST analysis with regex fallback: `shallow-catch`, `open-redirect`, `ssrf-risk`, `path-traversal`, `jwt-no-expiry`, `unsafe-html`, `hydration-mismatch`, `missing-transaction`, `leaked-env-in-logs`. Total AST-based rules: 16 (including `sql-injection`, `no-n-plus-one` and `hallucinated-imports`, plus four migrated later: `redirect-in-try-catch`, `auth-checks` for route handler exports and their auth wrappers, `server-action-auth` for the client each exported action is built on and what its calls are made on, and `hallucinated-api` for what each call is made on).
+**v0.7.0 AST migration**: 9 rules upgraded from regex to AST analysis with regex fallback: `shallow-catch`, `open-redirect`, `ssrf-risk`, `path-traversal`, `jwt-no-expiry`, `unsafe-html`, `hydration-mismatch`, `missing-transaction`, `leaked-env-in-logs`. Total AST-based rules: 18 (`eval-injection` and `env-exposure` check a line the text matched against the tree; the rest include `sql-injection`, `no-n-plus-one` and `hallucinated-imports`, plus four migrated later: `redirect-in-try-catch`, `auth-checks` for route handler exports and their auth wrappers, `server-action-auth` for the client each exported action is built on and what its calls are made on, and `hallucinated-api` for what each call is made on).
 
 ### Two-Phase Scanning
 
 - **Phase 1**: Per-file rules — `rule.check(file, project)` called for each file
 - **Phase 2**: Project-level rules — `rule.checkProject(allFiles, project)` called once with all FileContexts
+
+`supabase-missing-rls` runs only where Supabase is used (`usesSupabase`: a dependency, a `supabase/` folder, or SQL with its auth helpers or roles), and only for the `public` schema, which is what its API serves.
 
 Project-level rules: `codebase-consistency`, `dead-exports`, `phantom-dependency`, `supabase-missing-rls` (RLS is often enabled in a later migration than the `CREATE TABLE`). A phase-2 finding that points into a scanned file honors that file's `prodlint-disable` comments, like phase 1.
 
@@ -99,6 +101,14 @@ Project-level rules: `codebase-consistency`, `dead-exports`, `phantom-dependency
 - `readPackages(root, files)` — reads every `package.json` and `pnpm-workspace.yaml` in the tree, and what the scanned files import. Returns what the manifests declare together (`ProjectContext.declaredDependencies`) and each package folder's frameworks (`ProjectContext.packageScopes`)
 - `packageOf(project, relativePath)` — the `PackageScope` (`frameworks`, `hasRateLimiting`) of the nearest `package.json` above a file. A hand-built context with no `packageScopes` gives the project's own
 
+**`src/utils/values.ts`** — what a value in a file can hold, for rules that would otherwise see a `${}` and guess:
+- `readValues(program)` — `isConstant` (literals all through, `const`s followed; not a list something could add to), `isNumber`, `isRequest` (`req.query.x`, or a name set to it or taken out of it), `importOf`, `bindingOf`. Each name is read once: names made of names double the work at every step otherwise
+- `isConstantName(node)` — `TABLE_NAME`, `TABLES.users`, `process.env.X`. Not `row.ID`: a property in capitals is the row's
+
+**`src/utils/sql.ts`** — `readSqlStrings(program)` says what the SQL on a line takes in: a `value` (critical), a `name` or piece of SQL (warning) or `nothing`. The line patterns still decide what's looked at, so it can only lower a finding. `tests/utils/sql.test.ts` lists injections that must stay a `value`: add to it before widening what counts as harmless. `q` was once taken for a list of placeholders, and it's what a search box is called
+
+**`src/utils/bundler-aliases.ts`** — `readBundlerAliases(files)`: import prefixes from `resolve.alias` in a bundler's config and from Deno's import map (`ProjectContext.bundlerAliases`)
+
 **`src/utils/project-files.ts`** — the scanned project may be hostile, so nothing in it picks what's read outside it:
 - `readProjectFile(root, path)` — read every project file through this, never `readFile`: it refuses a link out of the project, anything but a regular file, and over 1MB
 - `staysInProject(glob)` — drops workspace globs that leave the project. Every `fg()` call also needs `followSymbolicLinks: false`: two links to their own folder never finish without it
@@ -121,6 +131,7 @@ Project-level rules: `codebase-consistency`, `dead-exports`, `phantom-dependency
 
 - **Comment skipping**: All rules use `file.commentMap` (precomputed block comment map) + `isCommentLine()` to skip comments
 - **Suppression**: `// prodlint-disable <ruleId>` (file-level) and `// prodlint-disable-next-line <ruleId>` (line-level), checked in `src/utils/patterns.ts`
+- **Critical means shown**: a critical fails a user's CI, so the code has to show the problem. What only may be one is a warning. When a rule is loosened, pin both sides in its test: what it now leaves, and the real problem next to it that must stay critical
 - **Context-aware severity**: Some rules downgrade severity based on project context (e.g., auth-checks and server-action-auth → info, not cleared, if auth middleware is detected)
 - **Middleware detection**: `hasAuthMiddleware` / the middleware half of `hasRateLimiting` come from `middleware.(ts|js)` or Next.js 16's `proxy.(ts|js)`, at the scanned root or in `src/` only. A monorepo app's own middleware (`apps/web/proxy.ts`) isn't read, so it can't vouch for the rest of the repo. `authMiddlewareExcludesApi` and `authMiddlewareExcludesPages` come from the same files' `config.matcher`; when two of them do auth, both matchers must agree. `rateLimitsInMiddleware` is stricter than `hasRateLimiting`: a rate-limit call in the code, not a word in a comment or `throttle()`, and a matcher that reaches pages
 - **Threshold aggregation**: Rules like ai-smells count occurrences across a file, report once at line 1 if threshold exceeded

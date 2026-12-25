@@ -42,6 +42,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **A release needs its tag's commit to be on master.** `release.yml` checks before it builds.
 
 ### Fixed
+- **Critical findings on code that's fine.** A critical fails CI, and most of them were wrong:
+  rules matched the text of a line where what matters is what the code does. On 36,104 files from
+  356 npm packages, criticals went from 5,102 to 2,727 with everything in this release, and
+  packages with at least one from 172 to 112. **Scan results will change:** far fewer criticals,
+  some of them warnings now, and higher scores.
+  - **`hallucinated-imports`** reported names that can't be packages: `#db`, `bun:sqlite`,
+    `cloudflare:workers`, `astro:content`, `virtual:…`, `jsr:…`, `$lib`, `@utils/filePath`. It now
+    also knows `server-only` in a Next.js app, `optionalDependencies`, a package importing itself,
+    aliases in Vite's, webpack's or Babel's config and in `deno.json`, and packages whose
+    `@types/…` is declared. A missing `import type` is a warning: nothing is imported at run time.
+  - **`supabase-missing-rls`** read `CREATE TABLE IF NOT EXISTS "User"` as a table called "IF",
+    RLS or not. It reads quoted names now, **so it finds quoted tables it used to miss**. It only
+    runs where Supabase is used, and leaves schemas its API doesn't serve.
+  - **`sql-injection`** reads what goes into a query. A constant, a number, an escaped value or a
+    list of placeholders isn't reported, nor is `views = views + 1` or a regex with `DROP` in it. A
+    table, a column or a piece of SQL from a variable is a warning, since no parameter can carry
+    it. A value, and request input anywhere, is critical as before.
+  - **`auth-checks`** knows more ways to check who's calling: `currentUser()`, `requireUser()`,
+    `verifySession(req)`, `getCurrentUser()`, `checkAuth(req)`, `validateRequest()` and the like, in
+    the handler or in a function of the file it calls, and a secret in a header or the query. Each
+    handler counts on its own. A public form's route (`api/contact`) is info.
+  - **`unsafe-html`** leaves fixed text, constants, numbers, escaped text and an imported image's
+    address. CSS in a `<style>`, as in shadcn's chart, is info. A script snippet, an SVG or
+    highlighted code is a warning.
+  - **`secrets`** leaves databases on `localhost`, placeholders (`[YOUR-PASSWORD]`), the examples of
+    a vendor's docs and code that only names a key's header. A docs password such as
+    `postgres:postgres` on another host is a warning, as is a test's own `sk_test_` key.
+  - **`eval-injection`** leaves `redis.eval()`, puppeteer's `$eval()`, `eval()` in a string and SST's
+    `new Function(stack, …)`. Code that's all in the source is a warning.
+  - **`redirect-in-try-catch`** leaves a `redirect()` that returns, as Astro's, Remix's and React
+    Router's do. **`env-exposure`** leaves `NODE_ENV` and examples shown in a page.
+    **`client-side-auth-only`** leaves `password === ''`. **`missing-webhook-verification`** leaves
+    a library's handler and a user's own webhook settings, and **`next-server-action-validation`**
+    is info where the input is checked by hand.
 - **A `package.json` anywhere in the scanned tree changed how every file was judged.** Framework
   detection merged the dependencies of every nested `package.json`, in a workspace or not. So an
   example app, a test fixture or an `e2e/` folder that listed an ORM lowered every

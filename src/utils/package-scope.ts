@@ -5,7 +5,7 @@ import { getImportSources } from './ast.js'
 import { readProjectFile, staysInProject } from './project-files.js'
 import type { FileContext, PackageScope, ProjectContext } from '../types.js'
 
-const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'peerDependencies']
+const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']
 
 /** A package.json in the scanned tree, or the scanned root when it has none */
 interface Manifest {

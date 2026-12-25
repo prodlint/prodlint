@@ -173,6 +173,8 @@ export function findLoopsAST(ast: ParseResult<File>): LoopRange[] {
 export interface ImportSource {
   source: string
   line: number
+  /** `import type`, which is gone once it's compiled */
+  typeOnly?: boolean
 }
 
 /**
@@ -185,7 +187,9 @@ export function getImportSources(ast: ParseResult<File>): ImportSource[] {
     // import ... from 'x'
     if (node.type === 'ImportDeclaration') {
       const decl = node as ImportDeclaration
-      sources.push({ source: decl.source.value, line: decl.loc?.start.line ?? 1 })
+      const typeOnly = decl.importKind === 'type' ||
+        (decl.specifiers.length > 0 && decl.specifiers.every(s => s.type === 'ImportSpecifier' && s.importKind === 'type'))
+      sources.push({ source: decl.source.value, line: decl.loc?.start.line ?? 1, ...(typeOnly && { typeOnly }) })
     }
 
     // const x = require('y') or dynamic import('x')

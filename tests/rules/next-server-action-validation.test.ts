@@ -140,4 +140,11 @@ describe('next-server-action-validation rule', () => {
     const findings = nextServerActionValidationRule.check(file, project)
     expect(findings).toHaveLength(0)
   })
+
+  it('rates an action that checks its input by hand as info', () => {
+    const severities = (check: string) => nextServerActionValidationRule.check(
+      makeFile(`'use server'\nexport async function rename(formData) {\n  const name = formData.get('name')\n  ${check}\n  await save(name)\n}`, { relativePath: 'app/actions.ts' }), makeProject()).map(f => f.severity)
+    expect(severities("if (typeof name !== 'string' || name.length > 80) return")).toEqual(['info'])
+    expect(severities('')).toEqual(['critical'])
+  })
 })

@@ -83,4 +83,11 @@ describe('env-exposure rule', () => {
     const findings = envExposureRule.check(file, makeProject())
     expect(findings).toHaveLength(2)
   })
+
+  it("leaves NODE_ENV, and an example in the page's text", () => {
+    const page = (code: string) => envExposureRule.check(makeFile(`'use client'\n${code}`, { relativePath: 'app/setup/page.tsx' }), makeProject())
+    expect(page("const dev = process.env.NODE_ENV === 'development'")).toEqual([])
+    expect(page('const example = `new OpenAI({ apiKey: process.env.OPENAI_API_KEY })`')).toEqual([])
+    expect(page('const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })').map(f => f.severity)).toEqual(['critical'])
+  })
 })
