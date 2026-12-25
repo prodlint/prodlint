@@ -142,7 +142,7 @@ Each rule has a page with an example and a fix at `https://prodlint.com/rules/<r
 | `input-validation` | Request body used without validation in an API route |
 | `cors-config` | `Access-Control-Allow-Origin: *`, `cors()` with no config, `origin: true`; critical when the wildcard comes with credentials |
 | `unsafe-html` | `dangerouslySetInnerHTML`, direct `innerHTML` assignment |
-| `sql-injection` | SQL built with template literals or string concatenation (ORM-aware) |
+| `sql-injection` | SQL built with template literals or string concatenation (ORM-aware; knows Prisma's `$queryRaw` tag from a string built for `$queryRawUnsafe()`) |
 | `open-redirect` | User input passed directly to `redirect()` |
 | `rate-limiting` | API routes with no rate limiter |
 | `phantom-dependency` | Dependencies with commonly hallucinated or suspicious package names (slopsquatting) |
@@ -208,12 +208,12 @@ Each rule has a page with an example and a fix at `https://prodlint.com/rules/<r
 
 prodlint avoids common false positives:
 
-- **AST parsing** — Babel-based analysis for 15 rules (imports, catch blocks, redirects, redirects in try/catch, SSRF, path traversal, JWT, HTML injection, hydration, transactions, env leaks, loops, SQL, route handlers, server actions) with regex fallback
-- **Monorepo support** — npm/yarn/pnpm workspace dependencies resolved automatically
+- **AST parsing** — Babel-based analysis for 16 rules (imports, catch blocks, redirects, redirects in try/catch, SSRF, path traversal, JWT, HTML injection, hydration, transactions, env leaks, loops, SQL, route handlers, server actions, method calls) with regex fallback
+- **Monorepo support** — npm/yarn/pnpm workspace dependencies resolved automatically. A file is judged by the frameworks of its own package, so an example app or a test fixture with its own `package.json` doesn't change the findings in the code next to it
 - **Framework awareness** — Prisma, Drizzle, Supabase, Knex, and Sequelize whitelists prevent false SQL injection flags
 - **Middleware detection** — Clerk, NextAuth, Supabase middleware (`middleware.ts`, or `proxy.ts` on Next.js 16) detected, matcher included — auth findings it covers drop to info
 - **Block comment awareness** — patterns inside `/* */` are ignored
-- **Path alias support** — `@/`, `~/`, and tsconfig paths aren't flagged as hallucinated imports
+- **Path alias support** — `@/`, `~/`, tsconfig `paths` and imports under a tsconfig `baseUrl` (`src/settings`) aren't flagged as hallucinated imports; each file goes by the `tsconfig.json` or `jsconfig.json` nearest above it
 - **Route exemptions** — auth, webhook, health, and cron routes are skipped where a check wouldn't make sense
 - **Test and script awareness** — most rules skip test files, and a missing package in a test or script is a warning, not critical
 - **Fix suggestions** — every finding comes with a `fix` hint

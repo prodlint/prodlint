@@ -41,6 +41,259 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Changed
 - **A release needs its tag's commit to be on master.** `release.yml` checks before it builds.
 
+### Fixed
+- **A `package.json` anywhere in the scanned tree changed how every file was judged.** Framework
+  detection merged the dependencies of every nested `package.json`, in a workspace or not. So an
+  example app, a test fixture or an `e2e/` folder that listed an ORM lowered every
+  `sql-injection` finding in the project from critical to warning, and could turn a failing
+  exit code into a passing one. Its Prisma, Supabase, Lodash or Mongoose hid `hallucinated-api`
+  findings everywhere, its Prisma turned `missing-transaction` on for the whole tree, and its
+  rate-limiting package switched `rate-limiting` off for every API route. A file is now judged
+  by the frameworks of its own package: the nearest `package.json` above it, with the packages
+  above that one, its workspace, and the scanned packages it depends on.
+  - **A declared workspace still shares everything**, as before: npm's and yarn's `workspaces`
+    or a `pnpm-workspace.yaml`, now read below the scanned root too.
+  - **A dependency on a package in the scan counts**, so where no workspace is declared, an app
+    that queries through its `db` package is still judged with that package's ORM. It's a
+    dependency when the app's `package.json` lists it (`"@acme/db": "workspace:*"`,
+    `file:../db`), or when the app's files import it by a scoped name (`@acme/db`), as a
+    hoisted workspace allows. An unscoped import isn't followed: `app`, `server` and `utils`
+    are also what folders are called.
+  - **A rate-limiting package covers the package that lists it**, by the same rule. A rate
+    limit in the root `middleware.ts` or `proxy.ts` still covers every package.
+  - **Unchanged:** what `hallucinated-imports` accepts. Any `package.json` in the tree still
+    declares a package for every file.
+  - **Scan results may change** for a repo with a `package.json` outside its workspace, or with
+    several and no workspace: an example, a fixture, a `client/` next to a `server/`. There,
+    `sql-injection` findings in code whose package lists no ORM go back to critical, the
+    `hallucinated-api` and `rate-limiting` findings the other package was hiding come back, and
+    `missing-transaction` stops reporting in packages that don't list Prisma. A single package,
+    or a workspace scanned from its root, scans as it did. A scan that starts below a
+    workspace's root sees no workspace: there, a sibling's ORM counts only through a listed
+    dependency or a scoped import.
+  - **For API users:** `ProjectContext.detectedFrameworks` and `hasRateLimiting` are now the
+    root package's. `ProjectContext.packageScopes` is new, with the exported `PackageScope`
+    type; a context built without it is read as before.
+- **`hallucinated-imports` reported a project's own folders as missing packages when its
+  tsconfig sets `baseUrl`.** With `"baseUrl": "."`, TypeScript finds `import { Settings } from
+  'src/settings'` in `./src/settings.ts` and `import Plugin from 'main'` in `./main.ts` before
+  it looks in node_modules. The rule knew a tsconfig's `paths` but not its `baseUrl`, so it
+  said `Package "src" is imported but not in package.json`, a critical finding that fails the
+  scan. An import is now checked against what is in the `baseUrl` folder:
+  - **A path** (`src/settings`, `components/Button`, `styles/global.css`) isn't a package when
+    its first segment is a folder there. What it names inside that folder isn't checked: it
+    can be generated, or a file the scan doesn't read.
+  - **A single name** (`main`, `hooks`, `data.json`) isn't a package when it's a file there,
+    with or without its extension, or a folder with an index. A folder without one isn't a
+    module, and TypeScript goes on to node_modules for it, so `import config from 'config'`
+    next to a `config/` folder is still reported.
+  - **Anything else is reported as before.** `import x from 'lodahs'` is a missing package in
+    a project that sets `baseUrl` too.
+- **`hallucinated-imports` read only the root `tsconfig.json`.** In a monorepo scanned from its
+  root, `apps/web/tsconfig.json` counted for nothing, and that app's `components/…` and
+  `@lib/…` imports were reported. Each file is now judged by the `tsconfig.json` nearest above
+  it: its `baseUrl` and its `paths`, or those of the config it `extends` by a relative path. A
+  folder with a `jsconfig.json` and no `tsconfig.json` goes by that. The root config's `paths`
+  still clear an import in every file, as they did.
+- **A tsconfig with block comments, trailing commas or a URL wasn't read at all.** The scanner
+  stripped `//` comments and parsed the rest as JSON. The file `tsc --init` writes has block
+  comments, `"$schema": "https://json.schemastore.org/tsconfig"` was cut at its `//`, and a
+  trailing comma isn't JSON, so such a project had no `paths` as far as the rule knew, and
+  every aliased import in it was reported. A tsconfig is now read the way TypeScript reads it.
+  - **Not read:** a config a package provides (`"extends": "@tsconfig/node20/tsconfig.json"`),
+    `references`, and a `paths` key of `*`.
+  - **Scan results may change:** fewer `hallucinated-imports` findings and a higher
+    reliability score for a project with a `baseUrl`, with a tsconfig below its root, or with
+    a tsconfig the scanner couldn't parse. Nothing new is reported.
+  - **For API users:** `ProjectContext.tsconfigs` is new, with the exported `TsconfigScope`
+    type; a context built without it is judged as before. `tsconfigPaths` is still the root
+    config's `paths`.
+- **`sql-injection` couldn't tell Prisma's safe raw query from its unsafe one.**
+  `` prisma.$queryRaw`... WHERE id = ${id}` `` is a tagged template, and Prisma sends what it
+  interpolates as parameters. `prisma.$queryRawUnsafe()` runs the string it's given. The rule
+  reported both with one message, and in a project that lists Prisma it lowered both to
+  warnings. It now reads Prisma's raw queries for what they are.
+  - **`$queryRaw` and `$executeRaw` as a tag aren't reported**: on any receiver (`prisma`,
+    `tx`, `ctx.prisma`), with or without a type argument, on one line or spread over several
+    (`prisma.$queryRaw<Row[]>` with the template below it), and on every line of the template,
+    where `SET views = views + 1` used to read as a concatenation. `Prisma.sql`, `Prisma.join()`
+    and `Prisma.empty` inside one keep it parameterized.
+  - **A string built for `$queryRawUnsafe()` or `$executeRawUnsafe()` is read from the call**:
+    a template that interpolates or a `+` that isn't all literals, whatever its SQL says and
+    however many lines it spans. The line patterns needed a SQL keyword in capitals on the line
+    of the `${}` or the `+`, and on a sample of public code they reported 452 of 956 such
+    strings. A query is reported once, on the line its string starts on, with a message that
+    names the call and says what to use instead.
+  - **What the call is given decides the severity, not the ORM downgrade.** Critical: a
+    statement that takes values (`SELECT`, `INSERT`, `UPDATE`, `DELETE`, `WITH`, `MERGE`,
+    `REPLACE`, `CALL`, `EXEC`) with none passed after it, so they can only be in its text. A
+    warning: one that passes its values as parameters, where what's interpolated is a table
+    name or a piece of SQL; any other statement (`TRUNCATE`, `SET`, `SAVEPOINT`, `DROP`); a
+    string that starts with a value; and a query that takes in nothing but quoted names, which
+    no parameter can carry (`` SELECT * FROM "${table}" ``). Whether a `package.json` lists
+    Prisma changes none of it: the call is Prisma's.
+  - **A quoted name is told from a value by where it is.** Between backticks it's a name
+    anywhere. Between double quotes it's one where a table's name goes: after `FROM`, `JOIN`,
+    `INTO` or `UPDATE`, or in a dotted name (`"public"."${table}"`). Anywhere else MySQL and
+    SQLite can read double quotes as a string, so `VALUES ("${id}")` and
+    `WHERE email = "${email}"` stay critical, and so does a column's name between double
+    quotes (`SELECT "${column}"`). The warning still says to check the name against a fixed
+    list.
+  - **`$queryRaw()` and `$executeRaw()` called as a function with a built string** are
+    reported too, as warnings: Prisma 3 and later throw on a string ("`$queryRaw` is a tag
+    function"), and Prisma 2 ran it as written. Only the tagged template parameterizes.
+  - **`Prisma.raw()` given a built string is reported wherever it is**, a tagged template
+    included, whose lines are otherwise skipped. It's a warning unless it holds a whole
+    statement. `Prisma.raw()` given what a call returns isn't reported, in a tagged template or
+    out. Given a name, it's read as any query handed over by name is: the next entry.
+  - A constant handed to one of these calls is no longer reported for a `+` in its SQL.
+  - **Unchanged:** everything that isn't Prisma's is still reported by the line patterns, and
+    still lowered in a project with an ORM: `db.query()`, `knex.raw()`, `sequelize.query()`. A
+    file Babel can't parse is read from its text instead, which leaves an argument that's a
+    `?:` or a constant, or that holds a regex literal with a quote in it, to the line patterns,
+    and doesn't tell a quoted name from a value.
+  - **Scan results may change for a project that uses Prisma's raw queries.** Fewer findings:
+    the tagged templates. More: built strings the patterns missed, most of them warnings. In a
+    project that lists Prisma, a string built for `$queryRawUnsafe()` that was a warning can be
+    critical now, so a scan that exited 0 can exit 1. In one that doesn't, a built string that
+    passes its values, isn't a statement that takes them, or is handed to `$queryRaw()`, goes
+    from critical to a warning. A
+    `--baseline` saved before this sees a query that spans lines as new where its finding moved
+    to the line the string starts on.
+- **`sql-injection` read a query built in a Prisma raw call, not one built on the line above
+  it.** `` const query = `SELECT ... WHERE name = '${input}'` `` and then
+  `await prisma.$queryRawUnsafe(query)` is how Prisma's documentation writes its example of
+  what not to do. A string built into a variable was left to the line patterns, which need
+  its statement in capitals on the line of the `${}`, and whose finding is a warning in a
+  project that lists Prisma. On a sample of public code they reported 108 of 555 such
+  strings. The rule now follows the name from the call to the string.
+  - **A name is looked up as JavaScript does**: a `const`, a `let` or a `var` declared in the
+    same function, in a function around it or in the module, read through a cast or
+    parentheses at the call. Two functions' `query` are two names, and a parameter called
+    `sql` isn't the module's `sql`. All five calls are followed: `$queryRawUnsafe()`,
+    `$executeRawUnsafe()`, `$queryRaw()` and `$executeRaw()` called as functions, and
+    `Prisma.raw()`.
+  - **Every string the file sets the name to is a query**, reported on the line it starts on
+    with the call's message, as if it were written in the call: both sides of an `if`, and
+    each query of a name used for one after another. The order statements run in isn't read.
+  - **A query appended to with `+=` is one query, built by concatenation** unless every piece
+    is a literal. It's reported once, where it starts, and not again piece by piece.
+  - **The severity is the call's, as for a string built in it**: critical for a statement
+    that takes values when nothing is passed after the name, a warning otherwise, whatever
+    `package.json` lists. A query that takes in nothing but quoted names is a warning here
+    too, and what's appended to it counts: a value in a piece keeps it critical. A name
+    handed to several calls passes its values if one of them does, as in
+    `params.length ? run(sql, ...params) : run(sql)`.
+  - A constant handed over by name is no longer reported for a `+` in its SQL.
+  - **Not followed:** a parameter, an import, a loop's variable, a destructured value, a
+    property (`this.sql`, `queries.byId`), what a call returns (`buildQuery()`,
+    `parts.join(' ')`, `` `...`.trim() ``) and a name set to another name, unless that
+    one holds a constant (the next entry). Nor is a query whose start the file doesn't
+    show, such as a parameter with pieces appended, or anything in a file Babel can't
+    parse: without a syntax tree there are no scopes to read. These stay with the line
+    patterns, as before.
+  - **Scan results may change for a project that hands Prisma's raw calls a query by name.**
+    More findings: on the sample, 447 of those 555 strings weren't reported, 269 of them
+    because their SQL isn't in capitals and 155 because it spans lines. And more critical
+    ones: 467 of the 555, in 93 files. In a project that lists Prisma each was a warning or
+    not reported, so a scan that exited 0 can exit 1. The first of them in each of those
+    files was read by hand: 73 put a value in the query's text, 13 a piece of SQL the file
+    builds with values in it, 5 a constant and 2 a table or column name. In a project that
+    lists no ORM, a string handed over by name that passes its values, or isn't a statement
+    that takes them, goes from critical to a warning. A `--baseline` saved before this sees
+    a query that spans lines as new where its finding moved to the line the string starts
+    on.
+- **`sql-injection` read a constant in a query as something the query takes in.**
+  `` const TABLE = 'users' `` and then
+  `` prisma.$queryRawUnsafe(`SELECT * FROM ${TABLE} WHERE active = true`) `` was a critical
+  finding: every `${}` and every operand of a `+` counted as taken in, whatever it held. A
+  name that holds a constant is now read as its text, in a string built in one of Prisma's
+  raw calls or handed to one by name.
+  - **What a constant is**: a string or a number written out; a name declared with `const`
+    whose value is a constant, looked up as JavaScript does, so a parameter called `table`
+    isn't the module's `table`; a template or a `+` of constants (`` `${SCHEMA}.users` ``);
+    a `?:` between two constants, which is either text (`${descending ? 'DESC' : 'ASC'}`);
+    and the `const` of a `for…of` loop over a list of constants,
+    `for (const table of ['sessions', 'tokens'])`.
+  - **A query that takes in nothing but constants isn't reported**, in the call or by name,
+    and the line patterns don't run on its lines. Of a `?:` argument with one such branch,
+    the other branch is reported. Nor do the patterns run on the lines that declare a
+    constant one of these queries takes in: `` const recent = `SELECT ... ${DAYS}` `` was
+    reported where it's declared, as a query built with a `${}`.
+  - **Next to something the query does take in, a constant is read as its text.** So the
+    statement of `` `${BASE} WHERE id = ${id}` `` can be seen: with
+    `const BASE = 'SELECT * FROM users'` it's critical, where a string that starts with a
+    `${}` was a warning. And `` `SELECT * FROM "${table}" LIMIT ${PAGE}` `` takes in only a
+    quoted name, so it's a warning, where `${PAGE}` counted as a value next to the name. The
+    statement is read across the pieces of a `+` too, and past a comment whatever the
+    comment holds, up to the first thing taken in:
+    `'(' + 'SELECT id FROM users WHERE id = ' + id + ')'` and
+    `` `/* for ${tenant} */ SELECT * FROM users WHERE id = ${id}` `` are critical, where
+    each was a warning. A query that a `?:` makes one of two texts is critical if either
+    is.
+  - **A list held by a `const` counts only if the file can't add to it**: it isn't empty
+    where it's declared, the file names it only to loop over it, to read it (`.length`,
+    `.includes()`, `.map()` and the like) or to make a type of it, and it isn't exported. So
+    `const tables = []`, `tables.push(row.name)` and a loop over `tables` is reported as
+    before. The check goes by the name alone: a `push()` to anything called `tables` says
+    no.
+  - **Not read, and reported as before:** a `let` or a `var`, even one set once; an import,
+    whatever its case, since its text is in another file; a property (`TABLES.users`,
+    `config.schema`) and a member of an enum; what a call returns (`columns.join(', ')`,
+    `Number(id)`); a parameter, with a default or of a `.map()` callback; a list taken
+    apart by its loop (`for (const [table, column] of pairs)`); and anything in a file
+    Babel can't parse, where there are no scopes to read.
+  - **Scan results may change for a project that builds the queries it hands Prisma's raw
+    calls from constants.** Fewer findings: on a sample of 2,500 public files that use those
+    calls, 176 of 1,920 findings go, 62 of them critical, and a scan that exited 1 for such
+    queries alone exits 0. Each of the 176 was read: all its query takes in is constants, a
+    table from a fixed list, a lock's id, a timeout, the hard-coded id of a test. And 13
+    warnings become critical, so a scan that exited 0 can exit 1: queries that start with a
+    constant holding their statement and take in something else, in 11 of them a value in
+    the query's text. What `package.json` lists changes none of it.
+- **`hallucinated-api` reported real methods as made up.** It matched `.contains(` and
+  `.flatten(` in the text of a line, so it flagged a DOM node's `.contains(node)` on any receiver
+  it had no name for, IndexedDB's `objectStoreNames.contains()`, Cypress's
+  `cy.get('h1').contains('About')`, zod's `parsed.error.flatten()`, a spread `...flatten(x)`
+  that calls a function, and a class's own `.contains()`, such as a Bloom filter's. It now reads
+  each call from the syntax tree, and leaves a call alone when the file shows the method is
+  real there:
+  - **by what it's made on**: a DOM node (an event's target, a ref, `querySelector()`, a value
+    declared or cast as `HTMLElement`, a name like `menuEl` or `outerNode`), a DOM token or
+    string list, a test runner's chain, a lodash or underscore chain, a zod error, a class
+    instance, `this`, or a value of a type the project or a library declares;
+  - **by its shape**: two arguments (Supabase's `.contains('tags', [tag])`, `_.contains(list, x)`),
+    an object, a regex or an element handed to `.contains()`, or anything but a depth handed to
+    `.flatten()` (`StyleSheet.flatten(style)`, sharp's `.flatten({ background })`);
+  - **by the file**: a method the file adds to arrays or strings itself (`String.prototype.contains
+    = …`), a `contains()` it defines when nothing says what the call is made on, and a call the
+    code checks for first (`a.contains?.(b)`, `'contains' in a ? a.contains(b) : …`).
+  - **Still reported:** an array or a string given `.contains()` or `.flatten()`, and a receiver
+    nothing in the file says anything about. A value the file shows is an array or a string is
+    reported whatever it's handed (`str.contains('a', 1)`).
+  - **Newly reported:** a second call on a line whose first was real
+    (`el.classList.contains('open') && name.contains('x')`), which the line-by-line check never
+    looked at, and a deprecated `.substr()`, `.trimLeft()`, `.trimRight()` or
+    `.hasOwnProperty()` on a line that starts with the `*/` of a comment, which it took for part of
+    the comment. Text in strings, comments and regexes no longer counts as a call.
+  - A file Babel can't parse is still checked line by line, now also leaving alone a spread,
+    a Cypress or `expect()` chain, a zod error and a `.flatten()` handed something.
+  - **Scan results may change:** fewer `hallucinated-api` warnings for front-end code (DOM and
+    IndexedDB), Cypress specs, apps that validate with zod, Supabase queries, React Native, and
+    code using lodash or underscore; a few more where a line holds two of these calls, or in
+    vendored bundles whose code follows a license comment on the same line.
+- **`hallucinated-api` told Obsidian plugins to replace `.contains()` with `.includes()`.**
+  Obsidian adds `contains()` to arrays and strings, and its type file, `obsidian.d.ts`, declares
+  it on `Array<T>` and `String`. So `tags.contains(tag)` and `path.contains('/')` work in a
+  plugin, and the hint was noise. A project whose `package.json` lists `obsidian` is no longer
+  told about `.contains()`, the way one that lists Lodash or Prisma isn't.
+  - **Still reported there:** `.flatten()`, `.substr()`, `.trimLeft()`, `.trimRight()` and the
+    rule's other methods. Obsidian adds none of them.
+  - **Not covered:** a plugin with no `package.json`, or with one that doesn't list `obsidian`,
+    which is mostly plugins written in plain JavaScript. `.contains()` is reported there as
+    before.
+  - **Scan results may change:** fewer `hallucinated-api` warnings in Obsidian plugins.
+
 ## [0.10.8] - 2026-11-10
 
 ### Changed
