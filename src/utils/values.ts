@@ -63,6 +63,23 @@ const valuesByFile = new WeakMap<Node, Values>()
 
 const isCall = (node: Node) => node.type === 'CallExpression' || node.type === 'OptionalCallExpression'
 
+/** The names a pattern declares, however deep: { rows: [user] = [], ...rest } */
+function namesIn(pattern: Node): Node[] {
+  const names: Node[] = []
+  const left: (Node | null)[] = [pattern]
+  for (let node = left.pop(); node !== undefined; node = left.pop()) {
+    if (!node) continue
+    work()
+    if (node.type === 'Identifier') names.push(node)
+    else if (node.type === 'ObjectPattern') left.push(...node.properties)
+    else if (node.type === 'ArrayPattern') left.push(...node.elements)
+    else if (node.type === 'ObjectProperty') left.push(node.value)
+    else if (node.type === 'AssignmentPattern') left.push(node.left)
+    else if (node.type === 'RestElement') left.push(node.argument)
+  }
+  return names
+}
+
 /** The last name of what a call calls: db.escape(x) → escape */
 export function calledName(node: Node): string {
   node = unwrapExpression(node)
@@ -89,6 +106,9 @@ function valuesOf(program: Node): Values {
   const pageProps = new Set<Binding>()
   // What each name taken out of an object was taken from
   const takenFrom = new Map<Binding, Node>()
+  // And from further in: `body` for the user of ({ body: { user } }, res), what a list or a nested
+  // pattern is set to for const [user] = await load(id)
+  const partOf = new Map<Binding, Node>()
   // What a callback is handed for each element of a list: map((_, i) => `$${i + 1}`)
   const indexes = new Set<Binding>()
 
@@ -178,10 +198,22 @@ function valuesOf(program: Node): Values {
       for (const param of node.params as Node[]) {
         if (param.type !== 'ObjectPattern') continue
         for (const p of param.properties) {
+          if (p.type === 'ObjectProperty' && p.value.type === 'ObjectPattern') {
+            for (const name of namesIn(p.value)) {
+              const binding = bound.get(name)
+              if (binding) partOf.set(binding, p.key)
+            }
+          }
           if (p.type !== 'ObjectProperty' || p.key.type !== 'Identifier' || !/^(?:searchParams|params)$/.test(p.key.name)) continue
           const binding = bound.get(p.value)
           if (binding) pageProps.add(binding)
         }
+      }
+    }
+    if (node.type === 'VariableDeclarator' && node.init && node.id.type !== 'Identifier') {
+      for (const name of namesIn(node.id)) {
+        const binding = bound.get(name)
+        if (binding) partOf.set(binding, node.init)
       }
     }
     if (node.type === 'ImportDeclaration') {
@@ -284,7 +316,7 @@ function valuesOf(program: Node): Values {
     setFrom(name) {
       const binding = bound.get(name)
       if (!binding) return []
-      const from = takenFrom.get(binding)
+      const from = takenFrom.get(binding) ?? partOf.get(binding)
       return [...binding.values.map(value => value.node), ...(from ? [from] : [])]
     },
     functionOf(name) {

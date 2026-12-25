@@ -63,24 +63,30 @@ describe('a file that is written to stop a check', () => {
     expect(findings.filter(f => f.ruleId === 'auth-checks').map(f => f.message)).toEqual(['DELETE /x has no authentication check'])
   })
 
-  it('stops at what a rule may do, says so, and tells the next one the truth', () => {
+  it('stops at what a rule may do, and says so', () => {
     const steps = stepsUsed()
     expect(() => withLimit(10, () => { for (;;) work() })).toThrow(TooMuchWork)
     expect(stepsUsed() - steps).toBe(11)
     // What's around it has its own, and none here
     expect(withLimit(5, () => { expect(() => withLimit(2, () => work(3))).toThrow(); work(5); return 'done' })).toBe('done')
-    // Stopped half way, a file is read again and not taken for what was known by then
-    const file = makeFile("export async function DELETE(req) { const s = await mine(req); await db.x.delete(1) }\nasync function mine(req) { return getServerSession(req) }", { relativePath: 'app/api/x/route.ts' })
+  })
+
+  // Whatever was half known when it stopped has to be asked again, and not taken for the answer
+  it.each([
+    ['followed to a helper', 'const s = await mine(req)', [], 'async function mine(req) { return getServerSession(req) }'],
+    ['by a cookie, and a 401', "const s = await load(req.cookies.get('sid')); const u = s?.who; if (!u) return new Response(null, { status: 401 })", ['warning'], ''],
+  ])('is read again after it was stopped: a check %s', (_, check, severities, helper) => {
+    const read = () => makeFile(`export async function DELETE(req) { ${check}; await db.x.delete(1) }\n${helper}`, { relativePath: 'app/api/x/route.ts' })
     const rule = rules.find(r => r.id === 'auth-checks')!
+    const file = read()
     const from = stepsUsed()
-    rule.check(makeFile(file.content, { relativePath: file.relativePath }), makeProject())
+    expect(rule.check(file, makeProject()).map(f => f.severity)).toEqual(severities)
     const needed = Math.ceil(stepsUsed() - from)
     let stopped = 0
     for (let limit = 0; limit < needed; limit++) {
-      // Each step of it, on a file no one has read: whatever was half known then has to be asked again
-      const fresh = makeFile(file.content, { relativePath: file.relativePath })
-      try { withLimit(limit, () => rule.check(fresh, makeProject())) } catch { stopped++ }
-      expect(rule.check(fresh, makeProject())).toEqual([])
+      const file = read()
+      try { withLimit(limit, () => rule.check(file, makeProject())) } catch { stopped++ }
+      expect(rule.check(file, makeProject()).map(f => f.severity)).toEqual(severities)
     }
     expect(stopped).toBe(needed)
   })

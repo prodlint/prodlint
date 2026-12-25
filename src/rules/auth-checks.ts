@@ -25,6 +25,9 @@ const HAS_TOKEN = /[tT]oken|\b(?:code|otp|exchangeCodeForSession|verifyOtp)\b/
 // or shows an account's billing
 const STRIPE_ACCOUNT = /^(?:refunds?|cancel|portal|payouts?|transfers?|subscriptions?|customers?|invoices?)$/i
 
+/** Sets the password of an account that's there: /reset-password. It hashes one like a sign-up does */
+const setsPassword = (path: string): boolean => BY_TOKEN.test(nameWords(path).join(' ').toLowerCase())
+
 /** @param hasToken whether the code reads one, asked only where the path says it's about a password */
 function isExempt(path: string, hasToken: () => boolean): boolean {
   const words = nameWords(path)
@@ -451,7 +454,7 @@ function checkServer(file: FileContext, project: ProjectContext): Finding[] {
       EXAMPLE.test(file.relativePath) || /^\/?:_/.test(route.path)
     // POST /users may be how people sign up, and may let anyone in: the code doesn't show which
     const maybePublic = route.method === 'POST' && !/admin/i.test(route.path) && (isOftenPublic(route.path) ||
-      ((makesUser(route.path, route.method, routerName(file.relativePath)) || (route.handler !== null && !route.path.includes(':') && hashes(route.handler))) && !TAKES_ROLE.test(codeOf(route))))
+      ((makesUser(route.path, route.method, routerName(file.relativePath)) || (route.handler !== null && !route.path.includes(':') && !setsPassword(route.path) && hashes(route.handler))) && !TAKES_ROLE.test(codeOf(route))))
     open.push({ route, severity: outOfSight ? 'info' : effect && answer === 'no' && !maybePublic ? 'critical' : 'warning' })
   }
   if (open.length === 0) return []

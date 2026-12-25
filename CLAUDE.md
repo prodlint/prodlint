@@ -77,7 +77,7 @@ Project-level rules: `codebase-consistency`, `dead-exports`, `phantom-dependency
 - `nameWords(name)`, `saysAuth(name)`, `saysNoAuth(name)` — whether a name or module path has an auth or session word ("Author" isn't one), or a word that says the opposite (`auth-checks`' wrappers, `server-action-auth`'s clients)
 
 **`src/utils/ast.ts`** — Babel AST utilities (v0.4.0+, expanded v0.7.0):
-- `parseFile(content, fileName)` — parses JS/TS/JSX/TSX into Babel AST, returns null on failure
+- `parseFile(content, fileName)` — parses JS/TS/JSX/TSX into Babel AST, returns null on failure. `a?.b` and `a?.()` come out as a plain `MemberExpression` and `CallExpression` (with `optional` kept), so no rule has to list the two other types: `if (!account?.id)` once read as no check at all
 - `walkAST(ast, visitor)` — simple recursive depth-first walker (no @babel/traverse dependency)
 - `isTaggedTemplateSql(node)` — detects `sql\`...\`` and `Prisma.sql\`...\`` tags, and Prisma's `$queryRaw\`...\`` and `$executeRaw\`...\`` on any receiver
 - `findLoopsAST(ast)` — accurate loop body ranges using AST (replaces brace counting)

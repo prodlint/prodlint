@@ -38,12 +38,21 @@ export function parseFile(content: string, fileName: string): ParseResult<File> 
   }
 
   try {
-    return parse(content, {
+    const ast = parse(content, {
       sourceType: 'module',
       allowImportExportEverywhere: true,
       allowReturnOutsideFunction: true,
       plugins,
     })
+    // a?.b and a?.() are what a.b and a() are to every rule. As types of their own, each place that
+    // doesn't list them is blind to code that only guards against null
+    if (content.includes('?.')) {
+      walkAST(ast.program, (node) => {
+        if (node.type === 'OptionalMemberExpression') (node as Node).type = 'MemberExpression'
+        else if (node.type === 'OptionalCallExpression') (node as Node).type = 'CallExpression'
+      })
+    }
+    return ast
   } catch {
     return null
   }
