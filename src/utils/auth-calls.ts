@@ -79,6 +79,8 @@ const HASHER = /^(?:bcrypt|bcryptjs|argon2|scrypt|hasher)$/i
 const COMPARES = /verif|compar|equal|valid|decode|check|match/i
 // Who's calling, which only a check before the handler can have set: req.user, c.get('user')
 const CALLER = /^(?:user|auth|session|userId|currentUser|account|jwtPayload|signedCookies|principal|decoded|uid)$/
+// req.s2sAuth, req.authUser, c.get('adminSession')
+const isCallerName = (name: string): boolean => CALLER.test(name) || /(?:User|Auth|Session|Claims)$/.test(name)
 const CARRIES_CALLER = /^(?:(?:req|request|ctx|c|context|event|res)(?:\.(?:state|locals|var|raw))?|locals|Astro\.locals)$/
 const UNAUTHORIZED = /^(?:un-?authori[sz]ed|unauthenticated|not (?:logged|signed) in|(?:log|sign) in (?:first|required)|(?:login|authentication) required)\b/i
 const FORBIDDEN = /^forbidden\b|\baccess denied\b|\bnot (?:allowed|authori[sz]ed|permitted) to\b|\bpermission/i
@@ -183,19 +185,19 @@ function usesCaller(node: Node, parent: Node | null, values: Values): boolean {
     while (root.type === 'MemberExpression') root = unwrapExpression(root.object)
     return (values.bindingOf(root)?.values.length ?? 0) > 0
   }
-  if (node.type === 'MemberExpression' && node.property.type === 'Identifier' && !node.computed && CALLER.test(node.property.name)) {
+  if (node.type === 'MemberExpression' && node.property.type === 'Identifier' && !node.computed && isCallerName(node.property.name)) {
     // Not where it's set
     return CARRIES_CALLER.test(pathOf(node.object)) && !isSet(node.object) && !(parent?.type === 'AssignmentExpression' && parent.left === node)
   }
   // const { user } = req
   if (node.type === 'VariableDeclarator' && node.id.type === 'ObjectPattern' && node.init && CARRIES_CALLER.test(pathOf(node.init)) && !isSet(node.init)) {
-    return node.id.properties.some(p => p.type === 'ObjectProperty' && p.key.type === 'Identifier' && CALLER.test(p.key.name))
+    return node.id.properties.some(p => p.type === 'ObjectProperty' && p.key.type === 'Identifier' && isCallerName(p.key.name))
   }
   // Hono's c.get('user')
   if (node.type !== 'CallExpression' || calledName(node) !== 'get') return false
   const [key] = node.arguments
   const callee = unwrapExpression(node.callee)
-  return key?.type === 'StringLiteral' && CALLER.test(key.value) && callee.type === 'MemberExpression' && /^(?:c|ctx|context)$/.test(pathOf(callee.object))
+  return key?.type === 'StringLiteral' && isCallerName(key.value) && callee.type === 'MemberExpression' && /^(?:c|ctx|context)$/.test(pathOf(callee.object))
 }
 
 /** Reads code for whether it asks who's calling. `depth` is how many functions it was followed through */
@@ -356,7 +358,7 @@ function identifies(node: Node, values: Values, handed = false, depth = 0): bool
     case 'MemberExpression': {
       const path = pathOf(node)
       if (/\b(?:cookies|signedCookies)\b/.test(path)) return true
-      if (node.property.type === 'Identifier' && !node.computed && CALLER.test(node.property.name) && CARRIES_CALLER.test(pathOf(node.object))) return true
+      if (node.property.type === 'Identifier' && !node.computed && isCallerName(node.property.name) && CARRIES_CALLER.test(pathOf(node.object))) return true
       const header = unwrapExpression(node.object)
       if (header.type === 'MemberExpression' && header.property.type === 'Identifier' && header.property.name === 'headers') {
         const key = node.property.type === 'StringLiteral' ? node.property.value : node.property.type === 'Identifier' ? node.property.name : ''

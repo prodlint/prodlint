@@ -18,7 +18,7 @@ const LOGIN_PART = /^(?:(?:next|better)?-?auth|oauth2?|sso|saml|authentication|s
 const EXEMPT_WORDS = /\b(?:sign (?:in|out|up)|log (?:in|out)|csp report|forg[oe]t password)\b/
 // Open to whoever has the token that was mailed to them. One that takes an email address and a new
 // password is open to anyone
-const BY_TOKEN = /\b(?:(?:reset|update|change|set) password|password reset|verify email|email verification|confirm(?: email)?|activate)\b/
+const BY_TOKEN = /\b(?:(?:reset|update|change|set) password|password reset|verify (?:email|user|account)|email verification|confirm(?: email)?|activate)\b/
 const HAS_TOKEN = /[tT]oken|\b(?:code|otp|exchangeCodeForSession|verifyOtp)\b/
 // Stripe calls its webhook, and checkout often comes before an account. Not what moves money back
 // or shows an account's billing
@@ -30,7 +30,8 @@ function isExempt(path: string, code: string): boolean {
   // authRoutes.ts, auth.controller.ts
   if (LOGIN_PART.test(path.replace(/[-_.]?(?:routes?|router|controller|api)$/i, ''))) return true
   if (words.some(word => EXEMPT_WORD.test(word)) || EXEMPT_WORDS.test(said) || (BY_TOKEN.test(said) && HAS_TOKEN.test(code))) return true
-  if (path.split('/').some(part => LOGIN_PART.test(part))) return true
+  // A checkout's session is Stripe's
+  if (path.split('/').some((part, i, parts) => LOGIN_PART.test(part) && !/checkout/i.test(parts[i - 1] ?? ''))) return true
   return words.some(word => /^stripe$/i.test(word)) && !words.some(word => STRIPE_ACCOUNT.test(word))
 }
 
@@ -432,7 +433,7 @@ function checkServer(file: FileContext, project: ProjectContext): Finding[] {
   for (const route of routes) {
     if (!(MUTATION_METHODS.has(route.method) || route.method === 'ALL') || route.guard === 'checks') continue
     // The file's name is part of what a router is mounted under: routes/auth.ts
-    if (isExempt(route.path, file.content) || isExempt(file.relativePath.split('/').pop()!.replace(/\.\w+$/, ''), file.content)) continue
+    if (isExempt(route.path, file.content + codeOf(route)) || isExempt(file.relativePath.split('/').pop()!.replace(/\.\w+$/, ''), file.content)) continue
     // One that's meant to be public, which a comment above it says. The others in the file still count
     if (isLineSuppressed(file.lines, route.line - 1, 'auth-checks')) continue
     const answer = route.handler ? asksOf(route.elsewhere ?? file, modules)(route.handler) : 'no'
