@@ -47,6 +47,24 @@ describe('a file that is hard to read', () => {
   })
 })
 
+// A call can be awaited or cast wherever a rule looks for one
+describe('a call in any wrapping', () => {
+  const calls = ["axios.get('/x')", 'h.update(x)', "s.replace(/a/g, 'b')", "l.join(',')", 'l.map(f)', "require('./x')", 'l.push(x)', 'L.includes(x)', "db.query('SELECT 1')", "fetch('/x')", 'bcrypt.compare(a, b)', 'S.parse(b)', 'Array(3).fill(x)', 'String(x)', "c.header('token')", "m.set('a', 1)", 'cookies()', 'bcrypt.hash(p, 10)', 'a?.b(x)', 'new Map(x)', 'f`x`']
+  it.each(calls)('%s ends no rule', async (call) => {
+    for (const e of [call, `await ${call}`, `(${call} as any)`, `(${call})!`, `((await ${call}) as any)`]) {
+      const body = `const v = ${e}; const { k } = ${e}; if (${e} === y) return; if (!(${e})) return deny(401); el.innerHTML = ${e}; await db.query(\`SELECT * FROM t WHERE a = '\${${e}}' AND b IN (\${${e}})\`); prisma.$queryRawUnsafe(${e}); fs.readFile(path.join(d, ${e})); res.redirect(${e}); fetch(${e}); res.cookie('token', ${e}); (await cookies()).set('session', ${e}); await db.user.delete(${e}); console.log(${e})`
+      const { findings } = await scanFiles({
+        'package.json': EXPRESS,
+        'server.ts': `import express from 'express'\nconst app = express()\napp.use(${call})\napp.delete('/users/:id', ${call}, async (req, res) => { ${body} })\napp.post('/webhook', async (req, res) => { ${body} })`,
+        'app/api/a/route.ts': `export async function DELETE(req) { ${body} }`,
+        'app/api/webhooks/a/route.ts': `export async function POST(req) { ${body} }`,
+        'app/actions.ts': `'use server'\nexport async function a(formData) { formData.get('x'); try { ${body}; redirect('/') } catch (e) {} }\nexport async function b() { await auth(); await db.x.create({}) }`,
+      })
+      expect(findings.filter(f => /couldn't read/.test(f.message)).map(f => `${e}: ${f.ruleId} ${f.file}`)).toEqual([])
+    }
+  })
+})
+
 // Each took from many seconds to forever, or all the memory there is. Sizes where work that grows
 // with the square of the file is a matter of minutes
 describe('time and memory grow with the file', () => {

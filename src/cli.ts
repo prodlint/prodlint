@@ -154,9 +154,8 @@ async function main() {
     console.log(reportPretty(result, { quiet: values.quiet as boolean, hidden }))
   }
 
-  if (result.summary.critical > 0) {
-    process.exit(1)
-  }
+  // Not process.exit(): a report of more than 64 KB isn't through a pipe yet, and would be cut off
+  if (result.summary.critical > 0) process.exitCode = 1
 }
 
 async function runWebScan(url: string, opts: { json: boolean }) {

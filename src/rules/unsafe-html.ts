@@ -1,5 +1,5 @@
 import type { Rule, Finding, FileContext, ProjectContext } from '../types.js'
-import { isCommentLine } from '../utils/patterns.js'
+import { isCommentLine, isTestFile } from '../utils/patterns.js'
 import { getImportSources, walkAST, subtreeContains, unwrapExpression } from '../utils/ast.js'
 import { calledName, isConstantName, readValues } from '../utils/values.js'
 import type { Values } from '../utils/values.js'
@@ -65,6 +65,7 @@ const ASSET = /\.(?:svg|png|jpe?g|gif|webp|avif|ico|css|html?)(?:\?.*)?$|^\//
 const DRAWN = /svg|qr_?code|^qr$|mermaid|katex|highlight|shiki|barcode|chart|diagram|renderToString|renderToStaticMarkup/i
 // By the package's whole name: @/lib/prisma isn't prismjs
 const DRAWS = /^(?:shiki|@shikijs\/.*|mermaid|katex|(?:rehype|remark)-katex|@?qr-?code[\w-]*|qrcode\.react|highlight\.js|lowlight|prismjs|prism-react-renderer|refractor|jsbarcode|bwip-js|viz\.js|@viz-js\/.*|@?graphviz[\w-]*|mathjax[\w-]*|@multiavatar\/.*|@dicebear\/.*|jdenticon|react-dom\/server)(?:\/.*)?$/i
+const TRANSLATES = /^(?:\$?t|_t|tr|translate|i18n|gettext|__)$/
 // What goes in an analytics or a chat snippet: an ID, a key, a domain
 const SNIPPET_VALUE = /(?:^|[a-z\d_])(?:id|ids|key|token|nonce|domain|host|src|url|version|locale|lang|theme|config|env|currency|layer|name)$|^(?:id|key|token|nonce|domain|host|src|url|config|theme|storageKey|defaultTheme|attribute)$/i
 
@@ -133,6 +134,8 @@ function rateHtml(value: Node, tag: string | undefined, values: Values, draws: b
   if (tag === 'style') return html.type === 'Identifier' || html.type === 'MemberExpression' ? 'warning' : 'info'
   if (tag === 'script') return putsDataIn(html, values) ? 'critical' : 'warning'
   const name = html.type === 'Identifier' ? html.name : html.type === 'MemberExpression' && html.property.type === 'Identifier' ? html.property.name : calledName(html)
+  // t('login.title'): the project's own translations
+  if (html.type === 'CallExpression' && TRANSLATES.test(calledName(html)) && html.arguments[0]?.type === 'StringLiteral') return 'warning'
   // drawMermaid(source) of another file may do what a library's would. highlightMatch() of this one shows
   const elsewhere = html.type === 'CallExpression' && !values.functionOf(unwrapExpression(html.callee))
   // const html = await codeToHtml(code): shiki's, whatever it's put in
@@ -151,6 +154,9 @@ export const unsafeHtmlRule: Rule = {
   fileExtensions: ['ts', 'tsx', 'js', 'jsx'],
 
   check(file: FileContext, _project: ProjectContext): Finding[] {
+    // A test shows its HTML to no one
+    if (isTestFile(file.relativePath)) return []
+
     const findings: Finding[] = []
 
     // AST path

@@ -106,9 +106,10 @@ const HASHES = /^(?:hash|hashSync|hashPassword|encryptPassword|scrypt|scryptSync
 const hashes = (code: Node) => subtreeContains(code, n => HASHES.test(calledName(n)))
 // Whoever signs up can't say they're an admin
 const TAKES_ROLE = /\b(?:role|roles|isAdmin|is_admin|permissions?)\b/
-// Often open on purpose, by a word of a server route's path: a checkout before there's an account, a
+// Often open on purpose, by a word of a route's path: a checkout before there's an account, a
 // code to sign in with, a form, a counter
 const OFTEN_PUBLIC = /\b(?:checkout|payment intent|otp|one time (?:code|password)|magic link|resend|inquir(?:y|ies)|enquir(?:y|ies)|track(?:ing)?|analytics|page ?views?|shorten|rsvp|survey|poll|vote|quiz|leads?|waitlist|book(?:ing)?|demo request)\b/
+const isOftenPublic = (path: string) => !/admin/i.test(path) && OFTEN_PUBLIC.test(nameWords(path).join(' ').toLowerCase())
 /** `name` is what a router's file is about, for one that's added at '/' */
 const makesUser = (path: string, method: string, name = ''): boolean => method === 'POST' && !/admin|:/i.test(path + name) &&
   USERS.test(path.replace(/\/(?:create|add|new)?\/?$/, '').split('/').pop() || name)
@@ -417,7 +418,7 @@ function checkServer(file: FileContext, project: ProjectContext): Finding[] {
     const outOfSight = !route.handler || route.guard === 'attaches' || maybeGuarded || localOnly || isPublicForm(route.path.replace(/\/$/, '') || routerName(file.relativePath), [route.method]) || DEVELOPMENT_ONLY.test(codeOf(route)) ||
       EXAMPLE.test(file.relativePath) || /^\/?:_/.test(route.path)
     // POST /users may be how people sign up, and may let anyone in: the code doesn't show which
-    const maybePublic = route.method === 'POST' && !/admin/i.test(route.path) && (OFTEN_PUBLIC.test(nameWords(route.path).join(' ').toLowerCase()) ||
+    const maybePublic = route.method === 'POST' && !/admin/i.test(route.path) && (isOftenPublic(route.path) ||
       ((makesUser(route.path, route.method, routerName(file.relativePath)) || (route.handler !== null && !route.path.includes(':') && hashes(route.handler))) && !TAKES_ROLE.test(codeOf(route))))
     open.push({ route, severity: outOfSight ? 'info' : effect && answer === 'no' && !maybePublic ? 'critical' : 'warning' })
   }
@@ -496,8 +497,10 @@ export const authChecksRule: Rule = {
       // A contact form's route is meant for everyone, and so is a sign-up's
       severity = 'info'
     } else if (worst) {
-      // Mutation route without any auth middleware — high confidence risk
-      severity = (worst.doubt ?? 'no') === 'no' ? 'critical' : 'warning'
+      // Mutation route without any auth middleware — high confidence risk, unless it's one that's
+      // often open on purpose
+      const maybePublic = open.every(h => h.method === 'POST') && isOftenPublic(urlOf(file.relativePath))
+      severity = (worst.doubt ?? 'no') === 'no' && !maybePublic ? 'critical' : 'warning'
     } else {
       // Read-only GET routes without auth are common (public APIs), and a handler
       // whose code is in another file (an import, a tRPC router) may check auth there

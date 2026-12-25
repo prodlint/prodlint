@@ -34,8 +34,11 @@ function isLibraryHandler(program: Program): boolean {
   return program.body.some((st) => {
     const made = st.type === 'ExportDefaultDeclaration' ? st.declaration
       : st.type === 'ExportNamedDeclaration' && st.declaration?.type === 'VariableDeclaration'
-        ? st.declaration.declarations.find(d => d.id.type === 'Identifier' && d.id.name === 'POST')?.init : null
+        ? st.declaration.declarations.find(d => (d.id.type === 'Identifier' && d.id.name === 'POST') ||
+          (d.id.type === 'ObjectPattern' && d.id.properties.some(p => p.type === 'ObjectProperty' && p.value.type === 'Identifier' && p.value.name === 'POST')))?.init : null
     let node = made ? unwrapExpression(made) : null
+    // secret ? createWebhookHandler({ secret }) : notConfigured
+    if (node?.type === 'ConditionalExpression') node = [node.consequent, node.alternate].map(unwrapExpression).find(n => n.type === 'CallExpression') ?? node
     // createNextWebhookHandler({ secret })(handler)
     while (node?.type === 'CallExpression' && unwrapExpression(node.callee).type === 'CallExpression') node = unwrapExpression(node.callee)
     if (node?.type !== 'CallExpression' || !/webhook/i.test(calledName(node))) return false

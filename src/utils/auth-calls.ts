@@ -134,6 +134,7 @@ const OWN_KEY = /openai|anthropic|claude|gemini|google|groq|mistral|cohere|repli
 
 /** Whether an expression reads a secret the caller sends: headers.get('x-api-key'), req.query.secret, req.cookies.token */
 function readsSecret(node: Node): boolean {
+  // calledName() sees through an await and a cast, so what it names has to be unwrapped first
   node = unwrapExpression(node)
   if (node.type === 'MemberExpression') {
     const key = node.property.type === 'StringLiteral' ? node.property.value : !node.computed && node.property.type === 'Identifier' ? node.property.name : ''
@@ -172,8 +173,10 @@ function usesCaller(node: Node, parent: Node | null, values: Values): boolean {
     return node.id.properties.some(p => p.type === 'ObjectProperty' && p.key.type === 'Identifier' && CALLER.test(p.key.name))
   }
   // Hono's c.get('user')
-  const key = calledName(node) === 'get' ? (node as { arguments: Node[] }).arguments[0] : undefined
-  return key?.type === 'StringLiteral' && CALLER.test(key.value) && /^(?:c|ctx|context)$/.test(pathOf((unwrapExpression((node as { callee: Node }).callee) as { object?: Node }).object ?? node))
+  if (node.type !== 'CallExpression' || calledName(node) !== 'get') return false
+  const [key] = node.arguments
+  const callee = unwrapExpression(node.callee)
+  return key?.type === 'StringLiteral' && CALLER.test(key.value) && callee.type === 'MemberExpression' && /^(?:c|ctx|context)$/.test(pathOf(callee.object))
 }
 
 /** Reads code for whether it asks who's calling. `depth` is how many functions it was followed through */

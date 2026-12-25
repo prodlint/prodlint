@@ -189,8 +189,9 @@ class Reader {
       // What it does, where the file has it
       if (own) {
         if (this.cleans(own)) return nothing
-        // buildWhere(filters) puts them in quotes itself
-        return this.readReturns(own, at, depth) === 'value' ? { takes: 'value', at: nothing.at } : this.unknown(node, at)
+        // buildWhere(filters) puts them in quotes itself, and marks(ids) gives a ? for each
+        const gives = this.readReturns(own, at, depth)
+        return gives === 'value' || gives === 'nothing' ? { takes: gives, at: nothing.at } : this.unknown(node, at)
       }
       if (name === 'String' && node.arguments.length === 1) return this.read(node.arguments[0], at, depth + 1)
       return ESCAPES_SQL.test(name) ? nothing : this.unknown(node, at)
@@ -250,11 +251,11 @@ class Reader {
   private readReturns(fn: Node, at: At, depth: number): TakesIn {
     const { body } = fn as { body: Node }
     if (body.type !== 'BlockStatement') return this.readPiece(body, at, depth)
-    let takes: TakesIn = 'nothing'
+    let takes: TakesIn | undefined
     walkAST(body, (node) => {
-      if (node.type === 'ReturnStatement' && node.argument) takes = worst(takes, this.readPiece(node.argument, at, depth))
+      if (node.type === 'ReturnStatement' && node.argument) takes = worst(takes ?? 'nothing', this.readPiece(node.argument, at, depth))
     })
-    return takes
+    return takes ?? 'name'
   }
 
   /** columns.map(c => '@' + c) and c => `:${c}` name the placeholder of a value that's passed apart */

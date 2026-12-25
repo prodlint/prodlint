@@ -1,5 +1,5 @@
 import type { Rule, Finding, FileContext, ProjectContext } from '../types.js'
-import { isCommentLine, isTestFile } from '../utils/patterns.js'
+import { isCommentLine, isScriptFile, isTestFile } from '../utils/patterns.js'
 import { blankNodes, walkAST, isStaticString, isUserInputNode, unwrapExpression } from '../utils/ast.js'
 import { readValues } from '../utils/values.js'
 import type { Values } from '../utils/values.js'
@@ -111,6 +111,10 @@ export const pathTraversalRule: Rule = {
               const action = fnName.includes('write') || fnName.includes('Write') ? 'write' :
                              fnName.includes('unlink') || fnName === 'rm' || fnName === 'rmSync' ? 'delete' :
                              fnName === 'sendFile' ? 'send' : 'read'
+              // Under another name, or in a longer path, a check may be where the file doesn't show it
+              const severity = direct || values?.isRequest(arg) ? 'critical' as const : 'warning' as const
+              // A script's paths come from whoever runs it
+              if (severity === 'warning' && isScriptFile(file.relativePath)) return
               findings.push({
                 ruleId: 'path-traversal',
                 file: file.relativePath,
@@ -119,8 +123,7 @@ export const pathTraversalRule: Rule = {
                 message: fnName === 'path.join'
                   ? 'path.join with user input — still vulnerable to traversal with ../'
                   : `File ${action} with user-controlled path — allows ${action === 'send' ? 'sending' : action + 'ing'} arbitrary files`,
-                // Under another name, or in a longer path, a check may be where the file doesn't show it
-                severity: direct || values?.isRequest(arg) ? 'critical' : 'warning',
+                severity,
                 category: 'security',
                 fix: 'Validate the resolved path starts with an expected base directory: path.resolve(base, input).startsWith(path.resolve(base))',
               })
