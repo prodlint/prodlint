@@ -124,7 +124,7 @@ const hashes = (code: Node): boolean => {
 const TAKES_ROLE = /\b(?:role|roles|isAdmin|is_admin|permissions?)\b/
 // Often open on purpose, by a word of a route's path: a checkout before there's an account, a
 // code to sign in with, a form, a counter
-const OFTEN_PUBLIC = /\b(?:checkout|payment intent|otp|one time (?:code|password)|magic link|resend|inquir(?:y|ies)|enquir(?:y|ies)|track(?:ing)?|analytics|page ?views?|shorten|rsvp|survey|poll|vote|quiz|leads?|waitlist|book(?:ing)?|demo request)\b/
+const OFTEN_PUBLIC = /\b(?:checkout|payment intent|otp|one time (?:code|password)|magic link|resend|inquir(?:y|ies)|enquir(?:y|ies)|track(?:ing)?|analytics|page ?views?|shorten|rsvp|survey|poll|vote|quiz|leads?|waitlist|book(?:ing)?|demo request|(?:access |refresh )?token|refresh)\b/
 // What's done to what a public form or a checkout left, which isn't for everyone
 const MANAGES = /\b(?:admin|refund|delete|remove|import|export|cancel|reset|bulk|generate|approve|reject|update|edit|manage|assign|sync)\b/
 // Says nothing by itself: checkout/session, track/create
@@ -133,6 +133,8 @@ const NEUTRAL = /^(?:create|session|start|submit|send|new|intent|verify|stripe|p
 const isOftenPublic = (path: string): boolean => {
   const words = (part: string) => nameWords(part).join(' ').toLowerCase()
   if (MANAGES.test(words(path))) return false
+  // Every step of a checkout, and of signing in with a code
+  if (/\b(?:checkout|payment intent|otp|magic link)\b/.test(words(path))) return true
   const parts = path.split('/').filter(Boolean)
   while (parts.length > 1 && NEUTRAL.test(parts[parts.length - 1])) parts.pop()
   return OFTEN_PUBLIC.test(words(parts.pop() ?? ''))
