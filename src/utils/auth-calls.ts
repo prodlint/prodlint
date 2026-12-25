@@ -377,17 +377,22 @@ function callerChecks(file: FileContext, program: Program, more: MorePatterns, m
 // What turns someone away, by a word of its name. Not a cache, a rate limit or a schema, which answer the same way
 const REFUSES = /^(?:refus(?:e[ds]?|al)|den(?:y|ied)|guard(?:ed)?|gate|block(?:ed)?|reject(?:ed|ion)?|forbid(?:den)?|access|allow(?:ed)?|permit(?:ted)?)$/i
 
-/** const refused = refuse(request, id); if (refused) return refused: what a function made of the request is the answer */
+/**
+ * const refused = refuse(request, id); if (refused) return refused: what a function made of the request
+ * is the answer. Or a part of it: if (!gate.ok) return gate.response
+ */
 function handsBackRefusal({ test, consequent }: Extract<Node, { type: 'IfStatement' }>, values: Values): boolean {
   const last = consequent.type === 'BlockStatement' ? consequent.body[consequent.body.length - 1] : consequent
   if (last?.type !== 'ReturnStatement' || !last.argument) return false
-  const name = unwrapExpression(last.argument)
+  let name = unwrapExpression(last.argument)
+  while (name.type === 'MemberExpression') name = unwrapExpression(name.object)
   if (name.type !== 'Identifier') return false
+  const refusal = name.name
   const [from, ...more] = values.setFrom(name)
   const call = from && unwrapExpression(from)
   if (more.length > 0 || call?.type !== 'CallExpression' || !call.arguments.some(a => a.type === 'Identifier' && REQUEST_NAME.test(a.name))) return false
-  return nameWords(`${name.name} ${calledName(call)}`).some(word => REFUSES.test(word)) &&
-    subtreeContains(test, n => n.type === 'Identifier' && n.name === name.name)
+  return nameWords(`${refusal} ${calledName(call)}`).some(word => REFUSES.test(word)) &&
+    subtreeContains(test, n => n.type === 'Identifier' && n.name === refusal)
 }
 
 /** Turns someone away as not signed in: a 401, or a text that says so */
