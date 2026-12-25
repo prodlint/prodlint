@@ -228,6 +228,7 @@ export interface MorePatterns {
 }
 
 const NO_MORE: MorePatterns = { patterns: [], followed: false }
+const comparing = new WeakMap<Node, boolean>()
 const asksByFile = new WeakMap<FileContext, Map<MorePatterns, Asks>>()
 
 /** The same reader for every rule, once per file and list of patterns (`more`, as callerChecks has it) */
@@ -270,15 +271,31 @@ function callerChecks(file: FileContext, program: Program, more: MorePatterns, m
     }
   }
 
-  /** The function a call runs, where the project has it, and what that asks */
-  const askCalled = (callee: Node, depth: number): Answer | undefined => {
+  /** The function a call runs, where the project has it: in this file, or in another */
+  const calledCode = (callee: Node): { node: Node; file?: FileContext } | undefined => {
     const values = readValues(program)
     callee = unwrapExpression(callee)
     const own = callee.type === 'Identifier' ? values.functionOf(callee) : undefined
-    if (own) return asks(own, depth + 1)
+    if (own) return { node: own }
     const imported = modules && values.importedAs(callee)
     const found = imported && modules.find(file.relativePath, imported.source, imported.name)
-    return found && found.file.ast && isCode(found.node) ? asksOf(found.file, modules, more)(found.node, depth + 1) : undefined
+    return found && found.file.ast && isCode(found.node) ? found : undefined
+  }
+  const askCalled = (callee: Node, depth: number): Answer | undefined => {
+    const code = calledCode(callee)
+    return code && (code.file ? asksOf(code.file, modules, more) : asks)(code.node, depth + 1)
+  }
+  /** Whether what it calls compares something in constant time */
+  const comparesInTime = (callee: Node): boolean => {
+    const code = calledCode(callee)?.node
+    if (!code) return false
+    let compares = comparing.get(code)
+    if (compares === undefined) comparing.set(code, compares = subtreeContains(code, n => calledName(n) === 'timingSafeEqual'))
+    return compares
+  }
+  const wasSent = (node: Node): boolean => {
+    const values = readValues(program)
+    return isHeader(node, values) || values.comesFromRequest(node)
   }
 
   const read = (code: Node, depth: number): Answer => {
@@ -292,6 +309,7 @@ function callerChecks(file: FileContext, program: Program, more: MorePatterns, m
     // catch. What it looks at decides: a 401 for a body without an ID is no check
     let refuses = false
     let looks = false
+    let readsRequest: boolean | undefined
     // Names set to a secret the caller sent: const token = searchParams.get('token'). One in a body is
     // as often a new password or a key to keep, so it takes more to count
     const shown = new Set<string>()
@@ -326,8 +344,11 @@ function callerChecks(file: FileContext, program: Program, more: MorePatterns, m
         const answer = called === undefined ? named : named !== 'yes' ? called : called !== 'no' ? 'yes' : /^ensure/.test(name) ? 'no' : 'maybe'
         best = surer(best, answer)
         const { arguments: args } = node
-        // timingSafeEqual() is only there to compare a secret, whatever its names are. And isValidApiKey(key)
-        if (name === 'timingSafeEqual') best = 'yes'
+        // timingSafeEqual() is only there to compare a secret, whatever its names are: here, in a function
+        // that reads what was sent, or in one that's handed it. Not on a token the server just made.
+        // And isValidApiKey(key)
+        if (name === 'timingSafeEqual' && (depth === 0 || (readsRequest ??= subtreeContains(code, wasSent)))) best = 'yes'
+        if (best !== 'yes' && args.some(wasSent) && comparesInTime(node.callee)) best = 'yes'
         if (COMPARES.test(name) && (args.length > 1 || /key|token|secret|signature/i.test(name)) && args.some(isShown)) best = 'yes'
         // safeCompare(password, process.env.ADMIN_PASSWORD), and not validateInput(email, password)
         if (/compare|equal/i.test(name) && args.some(isSent) && args.some(a => !isSent(a) && !values.isTyped(a))) best = 'yes'
