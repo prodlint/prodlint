@@ -19,7 +19,7 @@ const EXEMPT_WORDS = /\b(?:sign (?:in|out|up)|log (?:in|out)|csp report|forg[oe]
 // Open to whoever has the token that was mailed to them. One that takes an email address and a new
 // password is open to anyone
 const BY_TOKEN = /\b(?:(?:reset|update|change|set) password|password reset|verify email|email verification|confirm(?: email)?|activate)\b/
-const HAS_TOKEN = /[tT]oken|\b(?:code|otp|hash|exchangeCodeForSession|verifyOtp)\b/
+const HAS_TOKEN = /[tT]oken|\b(?:code|otp|exchangeCodeForSession|verifyOtp)\b/
 // Stripe calls its webhook, and checkout often comes before an account. Not what moves money back
 // or shows an account's billing
 const STRIPE_ACCOUNT = /^(?:refunds?|cancel|portal|payouts?|transfers?|subscriptions?|customers?|invoices?)$/i
@@ -125,7 +125,18 @@ const TAKES_ROLE = /\b(?:role|roles|isAdmin|is_admin|permissions?)\b/
 // Often open on purpose, by a word of a route's path: a checkout before there's an account, a
 // code to sign in with, a form, a counter
 const OFTEN_PUBLIC = /\b(?:checkout|payment intent|otp|one time (?:code|password)|magic link|resend|inquir(?:y|ies)|enquir(?:y|ies)|track(?:ing)?|analytics|page ?views?|shorten|rsvp|survey|poll|vote|quiz|leads?|waitlist|book(?:ing)?|demo request)\b/
-const isOftenPublic = (path: string) => !/admin/i.test(path) && OFTEN_PUBLIC.test(nameWords(path).join(' ').toLowerCase())
+// What's done to what a public form or a checkout left, which isn't for everyone
+const MANAGES = /\b(?:admin|refund|delete|remove|import|export|cancel|reset|bulk|generate|approve|reject|update|edit|manage|assign|sync)\b/
+// Says nothing by itself: checkout/session, track/create
+const NEUTRAL = /^(?:create|session|start|submit|send|new|intent|verify|stripe|paypal|index)$/i
+/** By the end of the path: api/leads, and not api/leads/import or api/booking/[id]/cancel */
+const isOftenPublic = (path: string): boolean => {
+  const words = (part: string) => nameWords(part).join(' ').toLowerCase()
+  if (MANAGES.test(words(path))) return false
+  const parts = path.split('/').filter(Boolean)
+  while (parts.length > 1 && NEUTRAL.test(parts[parts.length - 1])) parts.pop()
+  return OFTEN_PUBLIC.test(words(parts.pop() ?? ''))
+}
 /** `name` is what a router's file is about, for one that's added at '/' */
 const makesUser = (path: string, method: string, name = ''): boolean => method === 'POST' && !/admin|:/i.test(path + name) &&
   USERS.test(path.replace(/\/(?:create|add|new)?\/?$/, '').split('/').pop() || name)

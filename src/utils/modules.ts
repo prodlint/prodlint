@@ -50,15 +50,21 @@ export function readModules(sources: FileContext[]): Modules {
     const paths: string[] = []
     // '@/routes' names a file or a folder by itself. 'routes' and '#routes' could be a package's
     if (/^[@~#]\/./.test(name)) paths.push(name.slice(2))
-    else if (name.includes('/')) paths.push(...[/^[@~#][\w-]*\/(.+)$/.exec(name)?.[1] ?? '', name.replace(/^[@~#]/, '')].filter(path => path !== ''))
-    for (let folder = posix.dirname(from), steps = 0; paths.length > 0 && steps < 20; folder = posix.dirname(folder), steps++) {
-      for (const under of ['', 'src', 'app']) {
-        for (const path of paths) {
+    else if (name.includes('/')) {
+      // '@middleware/auth' is middleware/auth first. '@app/lib/auth' may be lib/auth, but a single
+      // name left over is too little to go by: routes/auth isn't it
+      paths.push(name.replace(/^[@~#]/, ''))
+      const rest = /^[@~#][\w-]*\/(.+)$/.exec(name)?.[1]
+      if (rest?.includes('/')) paths.push(rest)
+    }
+    for (const path of paths) {
+      for (let folder = posix.dirname(from), steps = 0; steps < 20; folder = posix.dirname(folder), steps++) {
+        for (const under of ['', 'src', 'app']) {
           const found = files.get(posix.join(folder, under, path))
-          if (found) return found
+          if (found && found.relativePath !== from) return found
         }
+        if (folder === '.') break
       }
-      if (folder === '.') break
     }
     return undefined
   }

@@ -24,6 +24,7 @@ const VERIFICATION_PATTERNS = [
   /webhook-secret/i,
 ]
 
+const MORE_PATTERNS = { patterns: VERIFICATION_PATTERNS, followed: true }
 // Middleware that checks it, by its name: line.middleware(config), twilio.webhook(), verifyShopifyWebhook
 const VERIFIES = /verif|signature|webhook|hmac|validat|\.middleware\s*\(/i
 
@@ -75,7 +76,7 @@ export const missingWebhookVerificationRule: Rule = {
     const modules = project.servers?.modules
     // A handler that asks for a secret or a session isn't open to whoever finds it, and one of the
     // user's own webhook settings is called by whoever signs in
-    const ask = (of: FileContext, code: Node) => asksOf(of, modules, VERIFICATION_PATTERNS)(code)
+    const ask = (of: FileContext, code: Node) => asksOf(of, modules, MORE_PATTERNS)(code)
 
     if (isApiRoute(file.relativePath) && WEBHOOK_PATH.test(file.relativePath)) {
       handlerLine = file.lines.findIndex(line => /export\s+(async\s+)?function\s+POST\b/.test(line)) + 1 || 1

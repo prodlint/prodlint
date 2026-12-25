@@ -90,16 +90,41 @@ function takesValue(at: At): boolean {
   // One space for each run of them, which leaves the patterns little to try
   const text = (at.quote === '"' ? at.before : at.text.replace(/`$/, '')).replace(/\s+/g, ' ')
   if (BEFORE_VALUE.test(text.slice(-80))) return true
-  // IN (1, 2, …
-  const open = text.lastIndexOf('(')
-  if (open === -1) return false
-  if (TAKES_LIST.test(text.slice(Math.max(0, open - 20), open)) && /^\((?:[^()]*,)? ?$/.test(text.slice(open))) return true
-  // VALUES (1, LOWER(…, and a tuple after the first: inside of any parenthesis since the word
-  const values = text.search(/\bVALUES\b(?!.*\bVALUES\b)/i)
-  if (values === -1) return false
+  // Out through the parentheses it's in: IN (1, …, IN ((1, …, VALUES (1), (LOWER(…
+  let end = text.length
   let depth = 0
-  for (const c of text.slice(values)) depth += c === '(' ? 1 : c === ')' ? -1 : 0
-  return depth > 0
+  for (let i = text.length - 1; i >= 0; i--) {
+    if (text[i] === ')') depth++
+    else if (text[i] === '(' && --depth < 0) {
+      // A subquery's own names: IN (SELECT id FROM …
+      if (/^\( ?SELECT\b/i.test(text.slice(i, end))) return false
+      const before = text.slice(Math.max(0, i - 40), i)
+      if (TAKES_LIST.test(before) || /\bVALUES ?$/i.test(before) || (/, ?$/.test(before) && afterTuple(text.slice(0, i)))) return true
+      // The columns of ON CONFLICT (…, and of a table: INSERT INTO t (…
+      if (/\b(?:CONFLICT|KEY|INDEX|UNIQUE|REFERENCES|PARTITION BY|USING) ?$/i.test(before) || /\b(?:INTO|TABLE|ON) \S+ ?$/i.test(before)) return false
+      depth = 0
+      end = i + 1
+    }
+  }
+  return false
+}
+
+/** Whether a text ends in a tuple of VALUES and a comma: VALUES (1, 2), (3, 4), */
+function afterTuple(text: string): boolean {
+  let rest = text.replace(/, ?$/, '').trimEnd()
+  while (rest.endsWith(')')) {
+    let depth = 0
+    let open = rest.length - 1
+    for (; open >= 0; open--) {
+      depth += rest[open] === ')' ? 1 : rest[open] === '(' ? -1 : 0
+      if (depth === 0) break
+    }
+    rest = rest.slice(0, Math.max(0, open)).trimEnd()
+    if (/\bVALUES$/i.test(rest)) return true
+    if (!rest.endsWith(',')) return false
+    rest = rest.slice(0, -1).trimEnd()
+  }
+  return false
 }
 
 /**

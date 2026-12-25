@@ -46,6 +46,8 @@ export interface Values {
    * and a template or a + that has one of those in it
    */
   comesFromRequest(node: Node): boolean
+  /** What a name is set to in the file, and what it's taken out of: const { user } = await load(id) */
+  setFrom(name: Node): Node[]
   /** The function a name is, where the file has it: what `sanitizeInput` does, and not what it's called */
   functionOf(name: Node): Node | undefined
   /** What's put in the array a name or query.where holds, and whether that's all there can be in it */
@@ -271,6 +273,12 @@ function valuesOf(program: Node): Values {
     isRequest: node => plain(node, 0),
     isTyped: node => typed(node, 0),
     comesFromRequest: node => comesFrom(node, 0),
+    setFrom(name) {
+      const binding = bound.get(name)
+      if (!binding) return []
+      const from = takenFrom.get(binding)
+      return [...binding.values.map(value => value.node), ...(from ? [from] : [])]
+    },
     functionOf(name) {
       const binding = bound.get(name)
       if (!binding) return undefined

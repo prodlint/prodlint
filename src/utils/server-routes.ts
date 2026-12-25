@@ -260,7 +260,9 @@ function readServerRoutes(file: FileContext, asks: Asks, served: boolean, module
     const [first] = (code as unknown as { params?: Node[] }).params ?? []
     if (first?.type === 'Identifier' && APP_NAME.test(first.name)) return 'nothing'
     const answer = (elsewhere && modules ? asksOf(elsewhere, modules) : asks)(code)
-    return answer === 'yes' || answer === 'likely' ? 'checks' : answer === 'maybe' ? 'attaches' : 'nothing'
+    if (answer === 'yes' || answer === 'likely') return 'checks'
+    // It turns people away, by something this can't tell
+    return answer === 'maybe' || subtreeContains(code, n => n.type === 'NumericLiteral' && n.value === 401) ? 'attaches' : 'nothing'
   }
 
   // Each once: a list of lists of lists is as long as its lengths multiplied
@@ -527,7 +529,8 @@ function readServerRoutes(file: FileContext, asks: Asks, served: boolean, module
   found.sort((a, b) => a.at - b.at)
   for (const { app, use, at } of found) {
     if (!use) continue
-    if (use.unseen && strongest(use.guard, guardAt(app, use.prefix, at)) !== 'nothing') mountsUnseen = true
+    // A session store in front of them is no check
+    if (use.unseen && strongest(use.guard, guardAt(app, use.prefix, at)) === 'checks') mountsUnseen = true
     for (const file of use.mounted) mounts.push({ file, guard: path => ({ guard: strongest(use.guard, guardAt(app, under(use.prefix, path), at)), path: under(use.prefix, path) }) })
     for (const router of use.routers ?? []) {
       const places = mountedIn.get(router)

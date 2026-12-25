@@ -47,6 +47,15 @@ export type Answer = 'yes' | 'likely' | 'maybe' | 'no'
 const ANSWERS = { no: 0, maybe: 1, likely: 2, yes: 3 } as const
 export const surer = (a: Answer, b: Answer): Answer => (ANSWERS[a] >= ANSWERS[b] ? a : b)
 
+// The ones that say it in a function a handler calls, too. The rest are about something else as often
+// there: getSession(chatId), sequelize.authenticate(), admin.auth().deleteUser(id), a getToken() of the
+// server's own. Those are read by what they're handed
+const FOLLOWED_PATTERNS = [
+  /getServerSession\s*\(/, /\.auth\.getUser\s*\(/, /\breq(?:uest)?\.isAuthenticated\b/, /requireAuth/, /withAuth/,
+  /\bverify(?:Id|Access|Auth|Session)?(?:Token|Cookie|Jwt|JWT)\s*\(/, /jwt\.verify\s*\(/, /\bjwtVerify\s*\(/,
+  ...AUTH_PATTERNS.filter(p => p.source.includes('authorization')),
+]
+
 // Calls that check who's asking, which the patterns above don't know. By the whole name, in the
 // handler's own code or in what it calls, so a mention elsewhere doesn't count
 const WHOM = '(?:User|Admin|Owner(?:ship)?|Roles?|Permissions?|Member(?:ship)?|Access|LoggedIn|SignedIn|Auth|Authenticated|Authorized|Authorization|Session|ApiKey|Token|Signature)(?:OrThrow|OrRedirect|FromRequest)?'
@@ -73,8 +82,11 @@ const CALLER = /^(?:user|auth|session|userId|currentUser|account|jwtPayload|sign
 const CARRIES_CALLER = /^(?:(?:req|request|ctx|c|context|event|res)(?:\.(?:state|locals|var|raw))?|locals|Astro\.locals)$/
 const UNAUTHORIZED = /^(?:un-?authori[sz]ed|unauthenticated|not (?:logged|signed) in|(?:log|sign) in (?:first|required)|(?:login|authentication) required)\b/i
 const FORBIDDEN = /^forbidden\b|\baccess denied\b|\bnot (?:allowed|authori[sz]ed|permitted) to\b|\bpermission/i
-// What an `if` in front of a 401 looks at that isn't who's calling
-const NOT_WHO = /^(?:process|e|err|error|ex|exception|cause|reason|r|res|resp|response|result|status|code|statusCode|key|apiKey)$/
+// A header that says who's calling. x-user-id says whatever someone writes in it
+const HEADER_OF_CALLER = /auth|token|secret|signature|hmac|api[-_]?key|session|cookie|bearer/i
+// What a parameter is called that holds them, and what looks them up with nothing handed to it
+const WHO = /^(?:user|session|viewer|account|currentUser|auth|identity|principal|claims)$/
+const LOOKS_UP_WHO = /auth|session|user|viewer|who|current|login|account|identity|^me$|^getMe$/i
 // How many functions deep, each calling the next, a check is followed
 const MAX_CALLS = 40
 
@@ -103,7 +115,10 @@ function saysChecked(node: Node, values: Values): Answer {
   if (INSISTS.test(name)) {
     if (!/^ensure/.test(name)) return 'yes'
     // ensureUser(email) makes one, and ensureAccessToken() gets the server's own
-    return /(?:Token|ApiKey|Signature)$/.test(name) || args.some(a => kindOfArgument(a, values) === 'payload') ? 'no' : 'yes'
+    const handed = args.map(a => kindOfArgument(a, values))
+    // ensureAccess(req, id)
+    if (handed.includes('caller')) return 'yes'
+    return /(?:Token|ApiKey|Signature)$/.test(name) || handed.includes('payload') ? 'no' : 'yes'
   }
   const callee = unwrapExpression((node as { callee: Node }).callee)
   // With the one on record: user.comparePassword(password). validatePassword(password) looks at how long it is
@@ -125,6 +140,9 @@ function saysChecked(node: Node, values: Values): Answer {
     if (/(?:ApiKey|Signature)$/.test(name) || (fromCaller && (args.length === 0 || !/(?:Request|Role|Roles|Member|User)$/.test(name)))) return 'yes'
     return kinds.includes('payload') && !kinds.includes('caller') ? 'no' : 'maybe'
   }
+  // await auth(), getServerAuthSession(). A getAuth() with nothing in it is firebase-admin's, which
+  // manages accounts
+  if (args.length === 0 && callee.type === 'Identifier' && /^(?:auth|(?:get|current|load|read|fetch|validate|use)\w+)$/.test(name) && name !== 'getAuth') return 'yes'
   // sessionProject(c), authContext(req): handed the request, it can only read from it who's calling
   if (!fromCaller || args.length === 0 || /^(?:create|set|start|save|make|new|init|destroy|delete|clear|end|remove)/.test(name)) return 'no'
   return /(?:Id|Key)$/.test(name) ? 'maybe' : 'yes'
@@ -183,11 +201,17 @@ function usesCaller(node: Node, parent: Node | null, values: Values): boolean {
 /** Reads code for whether it asks who's calling. `depth` is how many functions it was followed through */
 export type Asks = (code: Node, depth?: number) => Answer
 
-const NO_MORE: RegExp[] = []
-const asksByFile = new WeakMap<FileContext, Map<RegExp[], Asks>>()
+/** Patterns a rule knows besides AUTH_PATTERNS. `followed`: in the functions a handler calls, too */
+export interface MorePatterns {
+  patterns: RegExp[]
+  followed: boolean
+}
+
+const NO_MORE: MorePatterns = { patterns: [], followed: false }
+const asksByFile = new WeakMap<FileContext, Map<MorePatterns, Asks>>()
 
 /** The same reader for every rule, once per file and list of patterns (`more`, as callerChecks has it) */
-export function asksOf(file: FileContext, modules?: Modules, more: RegExp[] = NO_MORE): Asks {
+export function asksOf(file: FileContext, modules?: Modules, more: MorePatterns = NO_MORE): Asks {
   let readers = asksByFile.get(file)
   if (!readers) asksByFile.set(file, readers = new Map())
   let asks = readers.get(more)
@@ -199,15 +223,19 @@ export function asksOf(file: FileContext, modules?: Modules, more: RegExp[] = NO
  * Whether code asks who's calling: itself, or through the functions it calls, in the file or in
  * another of the project's. Read from the code alone, so a comment that says to add auth() isn't one
  *
- * @param more patterns a rule knows besides AUTH_PATTERNS
+ * @param more what a rule knows besides AUTH_PATTERNS
  * @param modules the project's other files, for the helpers and the middleware they export
  */
-function callerChecks(file: FileContext, program: Program, more: RegExp[], modules?: Modules): Asks {
+function callerChecks(file: FileContext, program: Program, more: MorePatterns, modules?: Modules): Asks {
   let source: string | undefined
-  const patterns = [...AUTH_PATTERNS, ...more]
-  const known = new Map<Node, Answer>()
+  const patterns = [...AUTH_PATTERNS, ...more.patterns]
+  const followed = [...FOLLOWED_PATTERNS, ...(more.followed ? more.patterns : [])]
+  // A handler by itself, and one another calls
+  const byItself = new Map<Node, Answer>()
+  const called = new Map<Node, Answer>()
 
   const asks: Asks = (code, depth = 0) => {
+    const known = depth === 0 ? byItself : called
     const before = known.get(code)
     if (before !== undefined) return before
     if (depth > MAX_CALLS) return 'no'
@@ -237,9 +265,13 @@ function callerChecks(file: FileContext, program: Program, more: RegExp[], modul
     source ??= blankNodes(file.content, file.ast?.comments ?? [])
     const text = source.slice(code.start ?? 0, code.end ?? 0)
     work(text.length / 20)
-    if (patterns.some(p => p.test(text))) return 'yes'
+    if ((depth === 0 ? patterns : followed).some(p => p.test(text))) return 'yes'
     const values = readValues(program)
     let best: Answer = 'no'
+    // It answers 401 somewhere, and looks at who's calling somewhere: in whatever order, an else or a
+    // catch. What it looks at decides: a 401 for a body without an ID is no check
+    let refuses = false
+    let looks = false
     // Names set to a secret the caller sent: const token = searchParams.get('token'). One in a body is
     // as often a new password or a key to keep, so it takes more to count
     const shown = new Set<string>()
@@ -278,47 +310,84 @@ function callerChecks(file: FileContext, program: Program, more: RegExp[], modul
         if (COMPARES.test(name) && (args.length > 1 || /key|token|secret|signature/i.test(name)) && args.some(isShown)) best = 'yes'
         // safeCompare(password, process.env.ADMIN_PASSWORD), and not validateInput(email, password)
         if (/compare|equal/i.test(name) && args.some(isSent) && args.some(a => !isSent(a) && !values.isTyped(a))) best = 'yes'
-      } else if ((node.type === 'IfStatement' || node.type === 'ConditionalExpression') && refuses(node)) {
-        if (asksInTest(node.test, values)) best = surer(best, 'likely')
+      } else if (node.type === 'IfStatement' || node.type === 'ConditionalExpression') {
+        looks ||= identifies(node.test, values)
+      } else if (node.type === 'LogicalExpression') {
+        looks ||= identifies(node.left, values)
+      } else if (node.type === 'TryStatement') {
+        // try { unsign(req.cookies.sid, secret) } catch { return res.status(401).end() }
+        looks ||= node.handler != null && subtreeContains(node.handler, says401) &&
+          subtreeContains(node.block, n => n.type === 'CallExpression' && identifies(n, values))
       } else if (node.type === 'StringLiteral' || node.type === 'TemplateElement') {
         const said = node.type === 'StringLiteral' ? node.value : node.value.raw
         if (parent?.type !== 'BinaryExpression' && said.length < 80 && FORBIDDEN.test(said)) best = surer(best, 'maybe')
       }
+      refuses ||= says401(node, parent)
       if (best === 'no' && readsSecret(node) && !isInBody(node)) best = 'maybe'
       return best === 'yes'
     })
-    return best
+    return refuses && looks ? surer(best, 'likely') : best
   }
   return asks
 }
 
-/** Whether an `if` turns someone away as not signed in: a 401, or a text that says so */
-function refuses(node: Extract<Node, { type: 'IfStatement' | 'ConditionalExpression' }>): boolean {
-  const says = (branch: Node | null | undefined) => !!branch && subtreeContains(branch, (n, parent) =>
-    parent?.type !== 'BinaryExpression' && ((n.type === 'NumericLiteral' && n.value === 401) || (n.type === 'StringLiteral' && UNAUTHORIZED.test(n.value))))
-  return says(node.consequent) || (node.type === 'ConditionalExpression' && says(node.alternate))
-}
+/** Turns someone away as not signed in: a 401, or a text that says so */
+const says401 = (node: Node, parent: Node | null): boolean => parent?.type !== 'BinaryExpression' &&
+  ((node.type === 'NumericLiteral' && node.value === 401) || (node.type === 'StringLiteral' && UNAUTHORIZED.test(node.value)))
 
 /**
- * Whether what an `if` looks at can be who's calling. Not what was sent (`if (!userId)` of a body),
- * a setting of the server's, a header anyone can write, an error or an upstream's status
+ * Whether a value comes from something that says who's calling: a cookie, an Authorization header, a
+ * session, what a function makes of the request. Not what was sent (a body's userId), a setting of
+ * the server's, a header anyone can write, an error, or what an upstream answers
+ *
+ * @param handed it's an argument, where the request itself says it: whoami(req)
  */
-function asksInTest(test: Node, values: Values): boolean {
-  return subtreeContains(test, (node, parent) => {
-    if (node.type !== 'Identifier' || node.name === 'undefined') return false
-    if (parent?.type === 'MemberExpression' && parent.property === node && !parent.computed) return false
-    if (NOT_WHO.test(node.name) || values.isTyped(node)) return false
-    const [set] = values.bindingOf(node)?.values ?? []
-    if (!set) return !(parent?.type === 'MemberExpression' && values.isTyped(parent)) && !REQUEST_NAME.test(node.name)
-    // const user = await db.user.findUnique({ where: { id: body.userId } }) is whoever they say
-    const fromSent = subtreeContains(set.node, n => (n.type === 'Identifier' || n.type === 'MemberExpression') && values.isTyped(n))
-    const fromCaller = subtreeContains(set.node, n => n.type === 'Identifier' && (REQUEST_NAME.test(n.name) || /cookie|session|auth|token|jwt/i.test(n.name)))
-    const readsHeader = /^(?:get|header)$/.test(calledName(set.node)) || pathOf(set.node) !== ''
-    return !readsHeader && !isServerSetting(set.node) && !(fromSent && !fromCaller)
-  })
+function identifies(node: Node, values: Values, handed = false, depth = 0): boolean {
+  node = unwrapExpression(node)
+  if (depth > 12) return false
+  work()
+  const inside = (nodes: (Node | null | undefined)[], asHanded = false) => nodes.some(n => !!n && identifies(n, values, asHanded, depth + 1))
+  switch (node.type) {
+    case 'Identifier': {
+      const from = values.setFrom(node)
+      if (from.length > 0) return inside(from)
+      return (handed && REQUEST_NAME.test(node.name)) || (WHO.test(node.name) && !values.isTyped(node))
+    }
+    case 'MemberExpression': {
+      const path = pathOf(node)
+      if (/\b(?:cookies|signedCookies)\b/.test(path)) return true
+      if (node.property.type === 'Identifier' && !node.computed && CALLER.test(node.property.name) && CARRIES_CALLER.test(pathOf(node.object))) return true
+      const header = unwrapExpression(node.object)
+      if (header.type === 'MemberExpression' && header.property.type === 'Identifier' && header.property.name === 'headers') {
+        const key = node.property.type === 'StringLiteral' ? node.property.value : node.property.type === 'Identifier' ? node.property.name : ''
+        return HEADER_OF_CALLER.test(key) && !OWN_KEY.test(key)
+      }
+      if (readsSecret(node)) return !isInBody(node)
+      if (path.startsWith('process.env') || values.isTyped(node) || (node.property.type === 'Identifier' && PAYLOAD.test(node.property.name) && REQUEST_NAME.test(path.split('.')[0]))) return false
+      return inside([node.object])
+    }
+    case 'CallExpression': case 'NewExpression': {
+      const callee = unwrapExpression(node.callee)
+      const name = callee.type === 'Identifier' ? callee.name : calledName(node)
+      if (/^(?:cookies|getCookies?|parseCookies?|cookie)$/.test(name)) return true
+      const on = callee.type === 'MemberExpression' ? callee.object : null
+      const [key] = node.arguments
+      if (on && /^(?:get|header)$/.test(name) && key?.type === 'StringLiteral' && /(?:^|\.)(?:headers|searchParams|req|request)$|^headers\(\)$/.test(pathOf(on) || `${calledName(on)}()`)) {
+        return HEADER_OF_CALLER.test(key.value) && !OWN_KEY.test(key.value)
+      }
+      if (on && PAYLOAD.test(name) && REQUEST_NAME.test(pathOf(on).split('.')[0])) return false
+      if (inside(node.arguments, true) || (on !== null && inside([on]))) return true
+      return node.arguments.length === 0 && callee.type === 'Identifier' && LOOKS_UP_WHO.test(name)
+    }
+    case 'BinaryExpression': case 'LogicalExpression': return inside([node.left.type === 'PrivateName' ? null : node.left, node.right], handed)
+    case 'UnaryExpression': return inside([node.argument])
+    case 'ConditionalExpression': return inside([node.test, node.consequent, node.alternate], handed)
+    case 'TemplateLiteral': return inside(node.expressions)
+    case 'ArrayExpression': return inside(node.elements, handed)
+    case 'ObjectExpression': return inside(node.properties.map(p => (p.type === 'ObjectProperty' ? p.value : p.type === 'SpreadElement' ? p.argument : null)), handed)
+    default: return false
+  }
 }
-
-const isServerSetting = (node: Node): boolean => subtreeContains(node, n => n.type === 'MemberExpression' && pathOf(n).startsWith('process.env'))
 
 /** A function, or one in a wrapper: cache(async () => …), asyncHandler((req, res, next) => …) */
 export const isCode = (node: Node): boolean => /Function|^ObjectMethod$|^CallExpression$/.test(node.type)

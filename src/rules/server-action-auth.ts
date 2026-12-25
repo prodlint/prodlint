@@ -34,6 +34,8 @@ const AUTH_PATTERNS = [
   /!\s*session\b/,
 ]
 
+const MORE_PATTERNS = { patterns: AUTH_PATTERNS, followed: false }
+
 // Server actions that are clearly public (no auth needed)
 const PUBLIC_ACTION_NAMES = [
   /contact/i,
@@ -1330,7 +1332,7 @@ const INSISTS = /^(?:require|assert|ensure|enforce|guard|must|authorize|check|ve
  * every function, or in one that isn't followed from the actions
  */
 function actionsWithoutCheck(file: FileContext, program: Program, open: Node[], project: ProjectContext): Node[] {
-  const asks = asksOf(file, project.servers?.modules, AUTH_PATTERNS)
+  const asks = asksOf(file, project.servers?.modules, MORE_PATTERNS)
   const names = new Map<Node, string>()
   const functions: Node[] = []
   for (const st of program.body) {

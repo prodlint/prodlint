@@ -65,6 +65,8 @@ const ASSET = /\.(?:svg|png|jpe?g|gif|webp|avif|ico|css|html?)(?:\?.*)?$|^\//
 const DRAWN = /svg|qr_?code|^qr$|mermaid|katex|highlight|shiki|barcode|chart|diagram|renderToString|renderToStaticMarkup/i
 // By the package's whole name: @/lib/prisma isn't prismjs
 const DRAWS = /^(?:shiki|@shikijs\/.*|mermaid|katex|(?:rehype|remark)-katex|@?qr-?code[\w-]*|qrcode\.react|highlight\.js|lowlight|prismjs|prism-react-renderer|refractor|jsbarcode|bwip-js|viz\.js|@viz-js\/.*|@?graphviz[\w-]*|mathjax[\w-]*|@multiavatar\/.*|@dicebear\/.*|jdenticon|react-dom\/server)(?:\/.*)?$/i
+const CODE_NAME = /^(?:html|code|highlighted\w*)$/
+const MARKDOWN = /^(?:marked|markdown-it|showdown|snarkdown|micromark|remark(?:-.*)?|rehype-raw|turndown|he|html-react-parser)$/
 const TRANSLATES = /^(?:\$?t|_t|tr|translate|i18n|gettext|__)$/
 // What goes in an analytics or a chat snippet: an ID, a key, a domain
 const SNIPPET_VALUE = /(?:^|[a-z\d_])(?:id|ids|key|token|nonce|domain|host|src|url|version|locale|lang|theme|config|env|currency|layer|name)$|^(?:id|key|token|nonce|domain|host|src|url|config|theme|storageKey|defaultTheme|attribute)$/i
@@ -122,6 +124,23 @@ function putsDataIn(script: Node, values: Values, depth = 0): boolean {
 }
 
 /**
+ * Whether a library the file imports drew it: await codeToHtml(code), hljs.highlight(code).value,
+ * highlighter.codeToHtml(code) of a highlighter it made, or a useMemo() of one of those
+ */
+function isDrawn(html: Node, values: Values, depth = 0): boolean {
+  html = unwrapExpression(html)
+  if (depth > 5) return false
+  if (html.type === 'Identifier') return values.setFrom(html).some(from => isDrawn(from, values, depth + 1))
+  if (html.type === 'MemberExpression') return isDrawn(html.object, values, depth + 1)
+  if (html.type !== 'CallExpression') return false
+  if (DRAWS.test(values.importedAs(html.callee)?.source ?? '')) return true
+  const callee = unwrapExpression(html.callee)
+  if (callee.type === 'MemberExpression' && isDrawn(callee.object, values, depth + 1)) return true
+  const [callback] = html.arguments
+  return calledName(html) === 'useMemo' && callback?.type === 'ArrowFunctionExpression' && callback.body.type !== 'BlockStatement' && isDrawn(callback.body, values, depth + 1)
+}
+
+/**
  * How bad unsanitized HTML is, or null when it's fixed text. CSS that the code puts together for a
  * <style> is a theme's colors, as in shadcn's chart; CSS from somewhere else can close the tag. In a
  * <script> an ID is a snippet's, and what a library draws isn't what a visitor wrote: both are worth
@@ -135,13 +154,11 @@ function rateHtml(value: Node, tag: string | undefined, values: Values, draws: b
   if (tag === 'script') return putsDataIn(html, values) ? 'critical' : 'warning'
   const name = html.type === 'Identifier' ? html.name : html.type === 'MemberExpression' && html.property.type === 'Identifier' ? html.property.name : calledName(html)
   // t('login.title'): the project's own translations
-  if (html.type === 'CallExpression' && TRANSLATES.test(calledName(html)) && html.arguments[0]?.type === 'StringLiteral') return 'warning'
+  if (html.type === 'CallExpression' && TRANSLATES.test(calledName(html)) && html.arguments[0]?.type === 'StringLiteral' && html.arguments.length === 1) return 'warning'
   // drawMermaid(source) of another file may do what a library's would. highlightMatch() of this one shows
   const elsewhere = html.type === 'CallExpression' && !values.functionOf(unwrapExpression(html.callee))
   // const html = await codeToHtml(code): shiki's, whatever it's put in
-  const [set] = html.type === 'Identifier' ? values.bindingOf(html)?.values ?? [] : []
-  const made = set ? unwrapExpression(set.node) : html
-  if (made.type === 'CallExpression' && DRAWS.test(values.importedAs(made.callee)?.source ?? '')) return 'warning'
+  if (isDrawn(html, values) || (draws && CODE_NAME.test(name))) return 'warning'
   return DRAWN.test(name) && (draws || elsewhere || /^qr|qr_?code/i.test(name)) ? 'warning' : 'critical'
 }
 
@@ -171,7 +188,9 @@ export const unsafeHtmlRule: Rule = {
           }
         })
 
-        const draws = getImportSources(file.ast).some(({ source }) => DRAWS.test(source))
+        // Next to a markdown library, `html` can be what that made of someone's text
+        const sources = getImportSources(file.ast).map(({ source }) => source)
+        const draws = sources.some(source => DRAWS.test(source)) && !sources.some(source => MARKDOWN.test(source))
         // Read at the first one found
         let known: Values | undefined
         const rate = (value: Node, tag?: string) => rateHtml(value, tag, known ??= readValues(file.ast!.program), draws)
