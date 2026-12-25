@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.10.9] - 2026-12-25
+
 ### Security
 - **A scanned repo could run its own code in the GitHub Action.** The Action ran `npx` inside the
   repo it scans, and npm obeys that folder's `.npmrc` and `node_modules`. A pull request could use
