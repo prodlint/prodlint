@@ -1,6 +1,6 @@
 import { parseArgs } from 'node:util'
 import { readFileSync, writeFileSync, existsSync, statSync } from 'node:fs'
-import { scan } from './scanner.js'
+import { COULD_NOT_READ, scan } from './scanner.js'
 import { reportPretty, reportJson, reportSummary, reportSarif, reportWebPretty } from './reporter.js'
 import { getVersion } from './utils/version.js'
 import { runWebScan as runWebScanLocal, normalizeUrl, isPrivateHost, resolvesToPrivateAddress } from './web-scanner/index.js'
@@ -22,8 +22,10 @@ interface BaselineEntry {
   message: string
 }
 
-function fingerprintFinding(f: Finding): string {
-  return `${f.ruleId}::${f.file}::${f.line}`
+function fingerprintFinding(f: Finding | BaselineEntry): string {
+  // A check that couldn't run is at line 1, where the baseline may have something it did find
+  const unread = f.message?.startsWith(COULD_NOT_READ) ? '::unread' : ''
+  return `${f.ruleId}::${f.file}::${f.line}${unread}`
 }
 
 async function main() {
@@ -129,7 +131,7 @@ async function main() {
     }
     const baselineData: BaselineEntry[] = JSON.parse(readFileSync(baselinePath, 'utf8'))
     const baselineFingerprints = new Set(
-      baselineData.map(e => `${e.ruleId}::${e.file}::${e.line}`)
+      baselineData.map(fingerprintFinding)
     )
     result.findings = result.findings.filter(
       f => !baselineFingerprints.has(fingerprintFinding(f))
@@ -154,9 +156,8 @@ async function main() {
     console.log(reportPretty(result, { quiet: values.quiet as boolean, hidden }))
   }
 
-  if (result.summary.critical > 0) {
-    process.exit(1)
-  }
+  // Not process.exit(): a report of more than 64 KB isn't through a pipe yet, and would be cut off
+  if (result.summary.critical > 0) process.exitCode = 1
 }
 
 async function runWebScan(url: string, opts: { json: boolean }) {

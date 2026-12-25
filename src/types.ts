@@ -1,3 +1,4 @@
+import type { Servers } from './utils/server-routes.js'
 export type Severity = 'critical' | 'warning' | 'info'
 
 export type Category = 'security' | 'reliability' | 'performance' | 'ai-quality'
@@ -40,7 +41,7 @@ export interface ProjectContext {
   /**
    * Each folder of the scanned tree that has a tsconfig.json ('' for the root, 'apps/web'),
    * or a jsconfig.json and no tsconfig.json, with what its files' imports are judged by.
-   * Read it through `tsconfigOf()`, which finds a file's config. `tsconfigPaths` is the root
+   * A file's config is the nearest one above it. `tsconfigPaths` is the root
    * config's `paths`, which apply to every file
    */
   tsconfigs?: Map<string, TsconfigScope>
@@ -48,22 +49,22 @@ export interface ProjectContext {
   bundlerAliases?: Set<string>
   /** A package.json declares a server framework: Express, Hono, Fastify, Koa… */
   servesRoutes?: boolean
-  /** A file puts a login check in front of a server's routes, which may be routers of other files */
-  guardsRouters?: boolean
+  /** What the project's files export, and what they put in front of each other's routers */
+  servers?: Servers
   hasAuthMiddleware: boolean
   /** The auth middleware's `config.matcher` keeps it off /api, so it doesn't cover API routes */
   authMiddlewareExcludesApi?: boolean
   /** The auth middleware's `config.matcher` keeps it on /api, so it doesn't cover the pages server actions are posted to */
   authMiddlewareExcludesPages?: boolean
-  /** The root package's. A rule judging a file asks `packageOf()` for the file's own */
+  /** The root package's. `packageScopes` has the one of each package */
   hasRateLimiting: boolean
   /** middleware.ts or proxy.ts calls a rate limit and its matcher reaches pages, not just a rate-limiting package in the dependencies */
   rateLimitsInMiddleware?: boolean
-  /** The root package's. A rule judging a file asks `packageOf()` for the file's own */
+  /** The root package's. `packageScopes` has the one of each package */
   detectedFrameworks: Set<string>
   /**
    * Every package.json's folder in the scanned tree ('' for the root, 'apps/web'), with what
-   * its files are judged by. Read it through `packageOf()`, which finds a file's package
+   * its files are judged by. A file's package is the nearest folder above it
    */
   packageScopes?: Map<string, PackageScope>
   gitignoreContent: string | null

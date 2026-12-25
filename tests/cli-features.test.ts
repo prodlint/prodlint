@@ -113,6 +113,21 @@ export async function POST(req: Request) {
   })
 })
 
+describe('a long report', () => {
+  it('reaches a pipe whole, however slowly it is read', () => {
+    const dir = join(tmpdir(), `prodlint-test-pipe-${Date.now()}`)
+    mkdirSync(dir, { recursive: true })
+    try {
+      writeFileSync(join(dir, 'a.ts'), 'export const f = (id) => db.query(`DELETE FROM users WHERE id = ${id}`)\n'.repeat(600).replace(/const f/g, () => `const f${Math.random().toString(36).slice(2)}`))
+      const { stdout } = run(`${dir} --json | (sleep 1; cat)`)
+      expect(stdout.length).toBeGreaterThan(100_000)
+      expect(JSON.parse(stdout).summary.critical).toBeGreaterThan(500)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('--baseline flags', () => {
   it('saves and loads baseline, filtering known findings', () => {
     const dir = join(tmpdir(), `prodlint-test-baseline-${Date.now()}`)
@@ -137,6 +152,25 @@ export default secret
 
     rmSync(dir, { recursive: true, force: true })
   })
+
+  it('does not hide a file that could not be read behind what was at its first line', () => {
+    const dir = join(tmpdir(), `prodlint-test-baseline-unread-${Date.now()}`)
+    mkdirSync(dir, { recursive: true })
+    try {
+      const baselinePath = join(dir, '.prodlint-baseline.json')
+      const html = { ruleId: 'unsafe-html', file: 'a.js', line: 1, message: 'Unsanitized HTML' }
+      writeFileSync(join(dir, 'a.js'), `els[0].innerHTML = location.hash\n${Array.from({ length: 110 }, (_, i) => `const f${i} = () => {`).join('')}const x = [${'1,'.repeat(110_000)}]${'}'.repeat(110)}`)
+      writeFileSync(baselinePath, JSON.stringify([html]))
+      const { stdout, status } = run(`${dir} --baseline ${baselinePath} --json`)
+      expect(JSON.parse(stdout).findings.map((f: { ruleId: string }) => f.ruleId)).toContain('unsafe-html')
+      expect(status).toBe(1)
+      // Unless that's what the baseline says
+      run(`${dir} --baseline-save ${baselinePath}`)
+      expect(run(`${dir} --baseline ${baselinePath} --json`).status).toBe(0)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
 
   it('shows new findings not in baseline', () => {
     const dir = join(tmpdir(), `prodlint-test-baseline-new-${Date.now()}`)

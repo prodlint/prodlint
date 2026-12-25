@@ -33,8 +33,8 @@ describe('readValues', () => {
   })
 
   it('tells a number from what may not be one', () => {
-    for (const code of ['use(Number(x))', 'use(Math.max(a, b))', 'use(page * 10)', 'use(list.length)', 'let n = 0\nn = m\nuse(n)', 'const n = parseInt(x)\nuse(n)']) expect(valueOf(code).number, code).toBe(true)
-    for (const code of ['use(x)', 'use(a + b)', 'use(limit)', 'use(x ?? 10)', "let n = ''\nuse(n)"]) expect(valueOf(code).number, code).toBe(false)
+    for (const code of ['use(Number(x))', 'use(Math.max(a, b))', 'use(page * 10)', 'use(list.length)', 'let n = 0\nn = n + 1\nn++\nuse(n)', 'let n = 0\nn = Number(m)\nuse(n)', 'const n = parseInt(x)\nuse(n)']) expect(valueOf(code).number, code).toBe(true)
+    for (const code of ['use(x)', 'use(a + b)', 'use(limit)', 'use(x ?? 10)', "let n = ''\nuse(n)", 'let n = 0\nif (m) n = m\nuse(n)', 'let n = 0\nn += m\nuse(n)', 'use(m.valueOf())', 'use(!m)', 'use(typeof m)']) expect(valueOf(code).number, code).toBe(false)
   })
 
   it('follows request input', () => {

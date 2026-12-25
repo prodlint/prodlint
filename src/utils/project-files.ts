@@ -1,3 +1,5 @@
+import { lstat, readdir, realpath as realPath, realpathSync, stat as statOf } from 'node:fs'
+import type { FileSystemAdapter } from 'fast-glob'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 
@@ -29,6 +31,37 @@ export async function readProjectFile(root: string, relativePath: string): Promi
   if (!stats.isFile()) throw new Error(`${relativePath} isn't a regular file`)
   if (stats.size > MAX_FILE_SIZE) throw new Error(`${relativePath} is over 1MB`)
   return readFile(path, 'utf-8')
+}
+
+/** Whether a folder of the project is really in it, and not a link to one outside */
+export async function isProjectFolder(root: string, relativePath: string): Promise<boolean> {
+  try {
+    return isInside(await realpath(root), await realpath(resolve(root, relativePath)))
+  } catch {
+    return false // No such folder
+  }
+}
+
+/**
+ * The file system for a glob that comes from the project, for fast-glob's `fs`: it has nothing
+ * outside the root. A pattern can write `..` in too many ways to spot them all, {x,..} and .{.,x}
+ * among them, so this looks at where a pattern leads and not at how it's written
+ */
+export function projectOnly(root: string): Partial<FileSystemAdapter> {
+  let real: string | undefined
+  const only = <Read extends (path: never, ...rest: never[]) => void>(read: Read): Read => ((path: string, ...rest: unknown[]) => {
+    const done = rest[rest.length - 1] as (error: Error) => void
+    // Where it is and not what it's called: a link in the project can lead out of it
+    realPath(path, (error, at) => {
+      try {
+        if (!error && isInside(real ??= realpathSync(root), at)) return (read as unknown as (...all: unknown[]) => void)(path, ...rest)
+      } catch {
+        // No such root
+      }
+      done(Object.assign(new Error(`${path} is outside the project`), { code: 'ENOENT' }))
+    })
+  }) as unknown as Read
+  return { lstat: only(lstat as never), stat: only(statOf as never), readdir: only(readdir as never) }
 }
 
 /** Whether a workspace glob stays in the project: `packages/*` does, `../*` and `/usr/**` don't */

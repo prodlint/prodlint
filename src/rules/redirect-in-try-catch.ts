@@ -1,7 +1,8 @@
 import type { Rule, Finding, FileContext, ProjectContext } from '../types.js'
 import { isTestFile, blankOut, closingBrace } from '../utils/patterns.js'
-import { walkAST, subtreeContains } from '../utils/ast.js'
+import { walkAST, subtreeContains, unwrapExpression } from '../utils/ast.js'
 import { bindNames } from '../utils/scopes.js'
+import { calledName } from '../utils/values.js'
 import type { Node, CatchClause, Program } from '@babel/types'
 
 // Next's helpers for letting its redirect error through a catch block
@@ -29,24 +30,35 @@ function bodyRethrowsRedirect(body: string, param: string | undefined): boolean 
   return param !== undefined && new RegExp(`\\bthrow\\s+${param.replace(/\$/g, '\\$')}(?![\\w$])`).test(body)
 }
 
-// Where a redirect() that throws comes from: Next.js, SvelteKit, next-intl, or a module of the
-// project, which may pass one of those on
-const THROWS_FROM = /^(?:next\/navigation(?:\.js)?|@sveltejs\/kit|next-intl(?:\/.*)?)$|^(?:\.|@\/|~|#)/
+// Where a redirect() that returns a Response comes from: Remix, React Router, Astro and the like.
+// Next.js's, SvelteKit's and next-intl's throw, and any other module may pass one of those on
+const RETURNS_FROM = /^(?:@remix-run|@react-router|@shopify\/remix|@tanstack|@solidjs|@builder\.io)\/|^(?:react-router|astro|remix|hono|elysia|h3|express|koa)(?:$|[-/:])|^astro:/
 
 /**
- * Whether the file shows its redirect() to be one that returns: Astro's, Remix's and React
- * Router's give a Response, and so does one a function is handed, ({ redirect }) => redirect('/x').
- * With nothing to say where it comes from, it's taken for one that throws
+ * Whether the file shows its redirect() to be one that returns: a framework's that gives a Response,
+ * the file's own function, and one a function is handed, ({ redirect }) => redirect('/x'). With
+ * nothing to say where it comes from, it's taken for one that throws
  */
 function redirectReturns(program: Program): (call: Node) => boolean {
   const imported = program.body.find(st => st.type === 'ImportDeclaration' &&
     st.specifiers.some(s => s.local.name === 'redirect'))
   if (imported?.type === 'ImportDeclaration') {
-    const returns = !THROWS_FROM.test(imported.source.value)
+    const returns = RETURNS_FROM.test(imported.source.value)
     return () => returns
   }
+  // Taken out of a module or of what next-intl makes: const { redirect } = await import('next/navigation')
+  let takenOut = false
+  walkAST(program, (node) => {
+    if (node.type !== 'VariableDeclarator' || node.id.type !== 'ObjectPattern' || !node.init) return
+    if (!node.id.properties.some(p => p.type === 'ObjectProperty' && p.value.type === 'Identifier' && p.value.name === 'redirect')) return
+    const from = unwrapExpression(node.init)
+    if (from.type !== 'CallExpression') return
+    const [source] = from.arguments
+    const module = from.callee.type === 'Import' || calledName(from) === 'require'
+    if (module ? !(source?.type === 'StringLiteral' && RETURNS_FROM.test(source.value)) : /^create\w*Navigation$/.test(calledName(from))) takenOut = true
+  })
   const bound = bindNames(program)
-  return callee => bound.has(callee)
+  return callee => !takenOut && bound.has(callee)
 }
 
 function redirectFinding(file: FileContext, line: number, column: number): Finding {

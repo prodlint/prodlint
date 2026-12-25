@@ -2,7 +2,7 @@ import fg from 'fast-glob'
 import { isAbsolute, resolve, posix } from 'node:path'
 import { DEPENDENCY_TO_FRAMEWORK, RATE_LIMIT_FRAMEWORKS } from './frameworks.js'
 import { getImportSources } from './ast.js'
-import { readProjectFile, staysInProject } from './project-files.js'
+import { projectOnly, readProjectFile, staysInProject } from './project-files.js'
 import type { FileContext, PackageScope, ProjectContext } from '../types.js'
 
 const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']
@@ -65,9 +65,13 @@ async function readManifest(root: string, folder: string): Promise<Manifest> {
     // No pnpm-workspace.yaml
   }
 
-  // A nested workspace's ../* is still in the project. The root's isn't
+  // A nested workspace's ../* is still in the project. The root's isn't. What reads the folders
+  // stays inside whatever the pattern says; this drops what can't match anything there, the ones
+  // that expand to millions, {a,b}{a,b}{a,b}…, and those a long name is tried on for minutes, *a*a*a*a
   manifest.workspaces = manifest.workspaces.filter(pattern =>
-    typeof pattern === 'string' && pattern !== '' && !isAbsolute(pattern) && staysInProject(posix.join(folder, pattern)))
+    typeof pattern === 'string' && pattern !== '' && pattern.length < 300 && (pattern.match(/[{(]/g) ?? []).length <= 4 &&
+    pattern.split('/').every(part => (part.match(/\*/g) ?? []).length <= 3) &&
+    !isAbsolute(pattern) && staysInProject(posix.join(folder, pattern)))
   return manifest
 }
 
@@ -85,6 +89,7 @@ async function memberFolders(root: string, manifest: Manifest): Promise<string[]
       absolute: false,
       ignore: ['**/node_modules/**'],
       followSymbolicLinks: false,
+      fs: projectOnly(root),
     })
     return files.map(file => folderOf(posix.join(manifest.folder, file)))
   } catch {
@@ -202,12 +207,14 @@ export async function readPackages(root: string, files: FileContext[] = []): Pro
     for (const dep of dependencies) declaredDependencies.add(dep)
     if (name) {
       declaredDependencies.add(name)
-      byName.set(name, [...(byName.get(name) ?? []), folder])
+      const folders = byName.get(name)
+      if (folders) folders.push(folder)
+      else byName.set(name, [folder])
     }
   }
 
   // Per group: the frameworks its packages declare, the groups above its packages, and the
-  // groups its packages depend on
+  // names of the packages its own depend on
   const declares = new Map<string, Set<string>>()
   const above = new Map<string, Set<string>>()
   const uses = new Map<string, Set<string>>()
@@ -223,9 +230,7 @@ export async function readPackages(root: string, files: FileContext[] = []): Pro
       const framework = DEPENDENCY_TO_FRAMEWORK[dep]
       if (framework) declares.get(group)!.add(framework)
     }
-    for (const dep of dependencies) {
-      for (const other of byName.get(dep) ?? []) uses.get(group)!.add(groupOf(other))
-    }
+    for (const dep of dependencies) if (byName.has(dep)) uses.get(group)!.add(dep)
     if (folder) above.get(group)!.add(groupOf(nearest(manifests, folder)))
   }
   // A hoisted workspace lets a package import another with nothing in its package.json, and
@@ -235,9 +240,7 @@ export async function readPackages(root: string, files: FileContext[] = []): Pro
   if ([...byName.keys()].some(name => name.startsWith('@'))) {
     for (const file of files) {
       const group = groupOf(nearest(manifests, file.relativePath))
-      for (const name of scopedImports(file)) {
-        for (const other of byName.get(name) ?? []) uses.get(group)!.add(groupOf(other))
-      }
+      for (const name of scopedImports(file)) if (byName.has(name)) uses.get(group)!.add(name)
     }
   }
 
@@ -247,7 +250,15 @@ export async function readPackages(root: string, files: FileContext[] = []): Pro
     // then what any of those depends on, and what that depends on
     const reached = new Set([group])
     for (const current of reached) for (const next of above.get(current)!) reached.add(next)
-    for (const current of reached) for (const next of uses.get(current)!) reached.add(next)
+    // Each name once: a thousand packages of one name that all depend on it are a million pairs
+    const named = new Set<string>()
+    for (const current of reached) {
+      for (const name of uses.get(current)!) {
+        if (named.has(name)) continue
+        named.add(name)
+        for (const folder of byName.get(name)!) reached.add(groupOf(folder))
+      }
+    }
 
     const frameworks = new Set<string>()
     for (const current of reached) for (const framework of declares.get(current)!) frameworks.add(framework)
@@ -272,4 +283,9 @@ export function packageOf(project: ProjectContext, relativePath: string): Packag
   const scopes = project.packageScopes
   const scope = scopes?.get(nearest(scopes, relativePath))
   return scope ?? { frameworks: project.detectedFrameworks, hasRateLimiting: project.hasRateLimiting }
+}
+
+/** The folder of the package a file is in, '' for the root */
+export function packageFolderOf(project: Pick<ProjectContext, 'packageScopes'>, relativePath: string): string {
+  return project.packageScopes ? nearest(project.packageScopes, relativePath) : ''
 }

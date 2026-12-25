@@ -1,6 +1,8 @@
 import type { Rule, Finding, FileContext, ProjectContext } from '../types.js'
 import { isCommentLine, isTestFile } from '../utils/patterns.js'
 
+const SERVICE_ROLE = 'Supabase service role key'
+
 /**
  * What an HS256 JWT is, from its `role` claim. Supabase's legacy API keys are such JWTs:
  * the service_role key bypasses RLS, while the anon key is public by design (it ships to
@@ -11,7 +13,7 @@ function nameJwt(token: string): string | null {
   try {
     const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'))
     if (claims?.role === 'anon') return null
-    if (claims?.role === 'service_role') return 'Supabase service role key'
+    if (claims?.role === 'service_role') return SERVICE_ROLE
   } catch {
     // Payload isn't JSON: still a JWT-shaped token
   }
@@ -85,8 +87,17 @@ function isSampleKey(key: string, after: string): boolean {
 }
 
 // The passwords of a development database and of the docs, none of them worth stealing
-const NO_PASSWORD = /^(?:password|passwd|pass|pwd|secret|postgres|postgresql|mysql|mongo|mongodb|redis|root|admin|user|test|example|changeme|app|dev|local)$/i
+const NO_PASSWORD = /^(?:(?:my|db|user|admin|test)[-_]?(?:password|passwd|pass|pwd)|password|passwd|pass|pwd|secret|postgres|postgresql|mysql|mongo|mongodb|redis|root|admin|user|test|example|changeme|app|dev|local)$/i
+// A password that's a place to put one: <password>, [YOUR-PASSWORD], ****, your_password. All of it:
+// Tr0ub4dor*3x has a * in it too
+const STANDS_FOR_ONE = /^(?:<.*>|\[.*\]|\{.*\}|\(.*\)|\$\(.*\)|\$[A-Z][A-Z\d_]*|%[sdv]|%[A-Z][A-Z\d_]*%|[*x.#_-]{3,}|(?=.*(?:your|some|insert|enter|here|example|sample|dummy|fake|placeholder|redacted|change|goes))(?:(?:your|my|some|the|an?|db|database|insert|enter|here|example|sample|dummy|fake|placeholder|redacted|password|passwd|pass|pwd|secret|user|username|goes|change|me)[-_ ]?){2,8})$/i
+// A database someone runs for others, with a label of its own: cluster0.ab1cd.mongodb.net, and not
+// the docs' cluster0.mongodb.net
+const HOSTED = /[\w-]{4,}\.[\w-]+\.rds\.amazonaws\.com$|\.[a-z\d]{4,8}\.mongodb\.net$|\b[a-z]{16,24}\.supabase\.(?:co|com)$|\.neon\.tech$|\.(?:upstash\.io|psdb\.cloud|cockroachlabs\.cloud|aivencloud\.com|render\.com|rlwy\.net|redis-cloud\.com|redislabs\.com|azure\.com|cloudamqp\.com)$/i
 const THIS_MACHINE = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|host\.docker\.internal)$/i
+
+/** postgres://user:password@ → password */
+const passwordOf = (url: string): string => url.slice(url.indexOf('://') + 3, -1).replace(/^[^:]*:/, '')
 
 /**
  * How bad the credentials in a connection string are, or null for none at all: a database on the
@@ -95,10 +106,12 @@ const THIS_MACHINE = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|host\.docker
  * (user:pass@db), is a warning
  */
 function rateConnection(url: string, rest: string): 'critical' | 'warning' | null {
-  const password = url.slice(url.indexOf('://') + 3, -1).replace(/^[^:]*:/, '')
+  const password = passwordOf(url)
   const host = /^(?:\[[^\]]*\]|[^\s:/?'"`,]*)/.exec(rest)?.[0] ?? ''
-  if (THIS_MACHINE.test(host) || /\$\{|[<>[\]*{}]|x{3,}/i.test(password) || /\$\{|[<>*{}]|x{3,}/i.test(host)) return null
-  if (SAYS_SAMPLE.test(password)) return null
+  if (THIS_MACHINE.test(host) || /\$\{|[<>*{}]|x{3,}|your[-_]/i.test(host)) return null
+  if (STANDS_FOR_ONE.test(password) || /\$\{/.test(password)) return null
+  // An easy password opens a database anyone can reach as well as a hard one does
+  if (HOSTED.test(host)) return 'critical'
   return NO_PASSWORD.test(password) || !host.includes('.') ? 'warning' : 'critical'
 }
 
@@ -108,7 +121,11 @@ function hasKeyBody(lines: string[], at: number, column: number): boolean {
   return /[A-Za-z\d+/=]{40,}|(?:\\n|\n)\s*['"`]?MII[A-Za-z\d+/]/.test(after.replace(/-----(?:BEGIN|END)[A-Z ]*-----/g, ''))
 }
 
-const TEST_DATA = new Set(['Stripe test key', 'JWT', PRIVATE_KEY, CONNECTION_STRING])
+const TEST_DATA = new Set(['Stripe test key', 'JWT', 'Generic API key assignment', PRIVATE_KEY, CONNECTION_STRING])
+
+/** A test's credentials that aren't the test's own: a hosted database, a Supabase service_role key */
+const opensProduction = (name: string, reported: string, match: string, after: string): boolean =>
+  name === CONNECTION_STRING ? !NO_PASSWORD.test(passwordOf(match)) && HOSTED.test(/^[^\s:/?'"`,]*/.exec(after)?.[0] ?? '') : reported === SERVICE_ROLE
 
 export const secretsRule: Rule = {
   id: 'secrets',
@@ -142,7 +159,7 @@ export const secretsRule: Rule = {
           else if (name === PRIVATE_KEY ? !hasKeyBody(file.lines, i, match.index + match[0].length) : isSampleKey(match[0], after)) severity = null
           if (!severity) continue
           // A test's own key or database, which opens nothing. A live key there is as leaked as anywhere
-          if (inTest && TEST_DATA.has(name)) severity = 'warning'
+          if (inTest && TEST_DATA.has(name) && !opensProduction(name, reported, match[0], after)) severity = 'warning'
           if (name === ASSIGNED && (inTest || /0123456|1234567|abcdef0|abcdefg/i.test(match[0]))) continue
           findings.push({
             ruleId: 'secrets',

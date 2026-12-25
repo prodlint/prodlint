@@ -10,14 +10,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Express, Hono, Fastify and Koa apps are checked.** Only Next.js routes were: an Express app with
   an open `DELETE /api/users/:id` and an unverified Stripe webhook scored 100. `auth-checks`,
   `missing-webhook-verification`, `input-validation`, `ssrf-risk` and `verbose-error-response` now
-  read a server's routes in whatever file they are. A check counts in front of a route, in an
-  `app.use()` or a hook before it, in a plugin's options or in the handler. An open route that
-  changes something is critical. It's info where the check may be out of sight: the handler is in
-  another file, or another file puts a check in front of its routers.
+  read a server's routes in whatever file they are, `.mjs` and `.cjs` included. A check counts in
+  front of a route, in an `app.use()` or a hook before it, in a plugin's options or in the handler.
+  - **What a check does counts before its name.** Middleware, helpers and controllers in other files
+    of the project are read, and a router is judged by where it's mounted. Where the code of a
+    `requireUser()` shows no check, the finding is a warning.
+  - An open route that changes something is **critical**. It's a warning where the code shows no
+    effect, where it turns people away with a 401 by a check that can't be read, and where it's
+    often open on purpose: `POST /users`, a checkout, a code to sign in with. It's info where a check
+    may be out of sight: middleware that can't be read, a library's router.
+  - `// prodlint-disable-next-line auth-checks` above a public route leaves the file's others checked.
 
 ### Fixed
 - **Problems that went unseen.** **Scan results will change:** these add findings, some of them
-  critical. On the same 356 packages they add 26 criticals and 34 warnings.
+  critical.
   - **`auth-checks`** took `// TODO: add auth()` for a check, and a check in `GET` for one in
     `DELETE`. Each handler is read on its own now, without its comments. A route was exempt when
     its path had certain letters in it: "ping" in `api/shipping`, "auth" in `api/authors`. It
@@ -45,38 +51,54 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
     leaves what's logged.
 - **Critical findings on code that's fine.** A critical fails CI, and most of them were wrong:
   rules matched the text of a line where what matters is what the code does. On 36,104 files from
-  356 npm packages, criticals went from 5,102 to 2,753 with everything in this release, and
-  packages with at least one from 172 to 119. **Scan results will change:** far fewer criticals,
-  some of them warnings now, and higher scores.
+  356 npm packages, criticals went from 5,102 to 2,793 with everything in this release, and
+  packages with at least one from 172 to 117. In a sample read by hand, out of 439 packages picked
+  without looking at what they'd show, the wrong ones went from 194 to 77 and the real ones from 28
+  to 44, missing imports left out.
+  **Scan results will change:** far fewer criticals, some of them warnings now, and higher scores.
   - **`hallucinated-imports`** reported names that can't be packages: `#db`, `bun:sqlite`,
     `cloudflare:workers`, `astro:content`, `virtual:…`, `jsr:…`, `$lib`, `@utils/filePath`. It now
     also knows `server-only` in a Next.js app, `optionalDependencies`, a package importing itself,
-    aliases in Vite's, webpack's or Babel's config and in `deno.json`, and packages whose
-    `@types/…` is declared. A missing `import type` is a warning: nothing is imported at run time.
+    aliases in Vite's or webpack's config, `babel.config.js` and `deno.json`, and what Nuxt installs
+    for an app (`h3`, `ufo`). A package only its `@types/…` is declared for is a warning, and so is
+    a missing `import type`: nothing is imported at run time.
   - **`supabase-missing-rls`** read `CREATE TABLE IF NOT EXISTS "User"` as a table called "IF",
     RLS or not. It reads quoted names now, **so it finds quoted tables it used to miss**. It only
     runs where Supabase is used, and leaves schemas its API doesn't serve.
   - **`sql-injection`** reads what goes into a query. A constant, a number, an escaped value or a
     list of placeholders isn't reported, nor is `views = views + 1` or a regex with `DROP` in it. A
     table, a column or a piece of SQL from a variable is a warning, since no parameter can carry
-    it. A value, and request input anywhere, is critical as before.
+    it. A value, and request input anywhere, is critical as before, also where it's put together in
+    a variable, a list of conditions or a `.map()` first. A helper is read for what it does:
+    `sanitizeInput()` that only trims doesn't count as escaping.
   - **`auth-checks`** knows more ways to check who's calling: `currentUser()`, `requireUser()`,
-    `verifySession(req)`, `getCurrentUser()`, `checkAuth(req)`, `validateRequest()` and the like, in
-    the handler or in a function of the file it calls, and a secret in a header or the query. Each
-    handler counts on its own. A public form's route (`api/contact`) is info.
+    `verifySession(req)`, `getCurrentUser()`, `checkAuth(req)` and the like, in the handler or in a
+    function of the project it calls, and a secret in a header or the query that's compared. Where
+    only a name says so, or a 401, the finding is lowered and not dropped. Hashing a password isn't
+    a check. Each handler counts on its own. A `POST` to a public form's route (`api/contact`) is info.
   - **`unsafe-html`** leaves fixed text, constants, numbers, escaped text and an imported image's
-    address. CSS in a `<style>`, as in shadcn's chart, is info. A script snippet, an SVG or
-    highlighted code is a warning.
+    address. CSS the code puts together for a `<style>`, as in shadcn's chart, is info. A script
+    snippet, and what a library the file imports draws (mermaid, shiki, a QR code), is a warning.
   - **`secrets`** leaves databases on `localhost`, placeholders (`[YOUR-PASSWORD]`), the examples of
     a vendor's docs and code that only names a key's header. A docs password such as
-    `postgres:postgres` on another host is a warning, as is a test's own `sk_test_` key.
+    `postgres:postgres` on another host is a warning, as is a test's own `sk_test_` key. On a
+    hosted database (`….rds.amazonaws.com`, `….mongodb.net`) it's critical.
   - **`eval-injection`** leaves `redis.eval()`, puppeteer's `$eval()`, `eval()` in a string and SST's
     `new Function(stack, …)`. Code that's all in the source is a warning.
   - **`redirect-in-try-catch`** leaves a `redirect()` that returns, as Astro's, Remix's and React
     Router's do. **`env-exposure`** leaves `NODE_ENV` and examples shown in a page.
     **`client-side-auth-only`** leaves `password === ''`. **`missing-webhook-verification`** leaves
     a library's handler and a user's own webhook settings, and **`next-server-action-validation`**
-    is info where the input is checked by hand.
+    is lower for an action that checks its own input by hand.
+- **Code with `?.` in it went unseen in many places.** Every rule reads `a?.b` like `a.b` now, so
+  `if (!account?.id) return res.status(401)` is a check and `fetch(body?.url)` goes where
+  someone sent it.
+- **One file could end the whole scan.** A rule that failed on one, on an expression of thousands of
+  strings for one, ended it with exit code 2 and no report. The rest is scanned now, and the rule that
+  failed is reported on that file: a critical for a security rule, so a check that couldn't run still
+  fails CI. That goes for a rule that needs too much work on one file, too, and `--baseline` doesn't
+  hide it.
+- **`--json` and `--sarif` were cut off after 64 KB in a pipe** when there were criticals.
 - **A `package.json` anywhere in the scanned tree changed how every file was judged.** Framework
   detection merged the dependencies of every nested `package.json`, in a workspace or not. So an
   example app, a test fixture or an `e2e/` folder that listed an ORM lowered every
@@ -108,7 +130,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
     dependency or a scoped import.
   - **For API users:** `ProjectContext.detectedFrameworks` and `hasRateLimiting` are now the
     root package's. `ProjectContext.packageScopes` is new, with the exported `PackageScope`
-    type; a context built without it is read as before.
+    type. A context built without it goes by those two, so `missing-transaction` needs
+    `detectedFrameworks` to name Prisma.
 - **`hallucinated-imports` reported a project's own folders as missing packages when its
   tsconfig sets `baseUrl`.** With `"baseUrl": "."`, TypeScript finds `import { Settings } from
   'src/settings'` in `./src/settings.ts` and `import Plugin from 'main'` in `./main.ts` before
@@ -186,8 +209,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
     may have checked it, it's a warning. What only looks something up by it
     (`SORTS[req.query.sort]`) isn't reported.
   - A constant handed to one of these calls is no longer reported for a `+` in its SQL.
-  - **Unchanged:** everything that isn't Prisma's is still reported by the line patterns, and
-    still lowered in a project with an ORM: `db.query()`, `knex.raw()`, `sequelize.query()`. A
+  - **Unchanged:** which lines the patterns look at in everything that isn't Prisma's (`db.query()`,
+    `knex.raw()`, `sequelize.query()`), and that an ORM lowers them. What's said of them is above. A
     file Babel can't parse is read from its text instead, which leaves an argument that's a
     `?:` or a constant, or that holds a regex literal with a quote in it, to the line patterns,
     and doesn't tell a quoted name from a value.

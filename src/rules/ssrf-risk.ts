@@ -67,7 +67,7 @@ export const ssrfRiskRule: Rule = {
   description: 'Detects fetch/HTTP calls with user-controlled URLs without validation — allows attackers to probe internal services',
   category: 'security',
   severity: 'warning',
-  fileExtensions: ['ts', 'tsx', 'js', 'jsx'],
+  fileExtensions: ['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs'],
 
   check(file: FileContext, _project: ProjectContext): Finding[] {
     if (isTestFile(file.relativePath)) return []

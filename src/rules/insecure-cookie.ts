@@ -2,6 +2,7 @@ import type { Rule, Finding, FileContext, ProjectContext } from '../types.js'
 import { isCommentLine, isTestFile, isScriptFile, nameWords } from '../utils/patterns.js'
 import { unwrapExpression, walkAST } from '../utils/ast.js'
 import { calledName, readValues } from '../utils/values.js'
+import { work } from '../utils/work.js'
 import type { Node } from '@babel/types'
 
 const SENSITIVE_COOKIE_NAMES = /['"](?:session|token|auth|sid|jwt)['"]|\.set\s*\(\s*['"](?:session|token|auth|sid|jwt)['"]/i
@@ -32,7 +33,7 @@ const OPTIONS = ['httpOnly', 'secure', 'sameSite'] as const
 /**
  * The login cookies a file sets, with the options each leaves out: Next.js's cookies(), awaited or
  * under a name, a response's .cookies, Express's res.cookie(), Hono's and Fastify's setCookie().
- * Options that are somewhere else (...opts, cookieOptions) aren't judged, nor is clearing one
+ * Options from another file (...opts, cookieOptions) aren't judged, nor is clearing one
  */
 function loginCookies(program: Node): { line: number; column: number; missing: string[] }[] {
   const values = readValues(program)
@@ -58,17 +59,44 @@ function loginCookies(program: Node): { line: number; column: number; missing: s
   }
   const isEmpty = (node: Node | undefined) => node?.type === 'StringLiteral' && node.value === ''
 
+  /** The options of an object the file shows: written there, spread in, or under a name of the file */
+  const optionsKnown = new Map<Node, Map<string, Node> | null>()
+  const optionsOf = (node: Node, depth = 0): Map<string, Node> | null => {
+    node = unwrapExpression(node)
+    // Each object once: { ...b, ...b } of { ...a, ...a } is read as often as those multiply to
+    if (!optionsKnown.has(node)) optionsKnown.set(node, readOptions(node, depth))
+    return optionsKnown.get(node) ?? null
+  }
+  const readOptions = (node: Node, depth: number): Map<string, Node> | null => {
+    if (node.type === 'Identifier') {
+      const binding = values.bindingOf(node)
+      return depth < 5 && binding?.constant && binding.values.length === 1 ? optionsOf(binding.values[0].node, depth + 1) : null
+    }
+    if (node.type !== 'ObjectExpression') return null
+    const set = new Map<string, Node>()
+    for (const p of node.properties) {
+      const spread = p.type === 'SpreadElement' ? optionsOf(p.argument, depth + 1) : null
+      if (p.type !== 'ObjectProperty' && !spread) return null
+      work(spread?.size)
+      for (const [key, value] of spread ?? []) set.set(key, value)
+      if (p.type === 'ObjectProperty' && p.key.type === 'Identifier') set.set(p.key.name, p.value)
+    }
+    return set
+  }
+
+  /** res, ctx.res, this.response */
+  const isResponse = (node: Node): boolean => {
+    node = unwrapExpression(node)
+    const name = node.type === 'MemberExpression' ? node.property : node
+    return name.type === 'Identifier' && /^(?:res|response|reply)$/.test(name.name)
+  }
+
   const judge = (at: Node, options: Node | undefined) => {
     if (!at.loc) return
     let missing: string[] = [...OPTIONS]
     if (options) {
-      options = unwrapExpression(options)
-      if (options.type !== 'ObjectExpression') return
-      const set = new Map<string, Node>()
-      for (const p of options.properties) {
-        if (p.type !== 'ObjectProperty') return
-        if (p.key.type === 'Identifier') set.set(p.key.name, p.value)
-      }
+      const set = optionsOf(options)
+      if (!set) return
       const age = set.get('maxAge')
       if (age?.type === 'NumericLiteral' && age.value === 0) return
       // `secure` is often process.env.NODE_ENV === 'production'
@@ -101,7 +129,7 @@ function loginCookies(program: Node): { line: number; column: number; missing: s
       return
     }
     if (node.callee.type !== 'MemberExpression') return
-    const express = name === 'cookie' && node.callee.object.type === 'Identifier' && /^(?:res|response|reply)$/.test(node.callee.object.name)
+    const express = name === 'cookie' && isResponse(node.callee.object)
     if (!express && !(name === 'set' && isStore(node.callee.object))) return
     const [first] = args
     if (!express && args.length === 1 && first?.type === 'ObjectExpression') {

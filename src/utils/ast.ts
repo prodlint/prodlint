@@ -1,3 +1,4 @@
+import { work } from './work.js'
 import { parse } from '@babel/parser'
 import type { ParseResult } from '@babel/parser'
 import type {
@@ -37,12 +38,21 @@ export function parseFile(content: string, fileName: string): ParseResult<File> 
   }
 
   try {
-    return parse(content, {
+    const ast = parse(content, {
       sourceType: 'module',
       allowImportExportEverywhere: true,
       allowReturnOutsideFunction: true,
       plugins,
     })
+    // a?.b and a?.() are what a.b and a() are to every rule. As types of their own, each place that
+    // doesn't list them is blind to code that only guards against null
+    if (content.includes('?.')) {
+      walkAST(ast.program, (node) => {
+        if (node.type === 'OptionalMemberExpression') (node as Node).type = 'MemberExpression'
+        else if (node.type === 'OptionalCallExpression') (node as Node).type = 'CallExpression'
+      })
+    }
+    return ast
   } catch {
     return null
   }
@@ -73,21 +83,32 @@ export function walkAST(
 ): void {
   if (!node || typeof node !== 'object') return
 
-  visitor(node, parent)
+  // A list of what's left, not a call for each level: a query put together from thousands of
+  // strings is a tree that deep, and running out of stack would end the scan
+  const left: (Node | null)[] = [node, parent]
+  while (left.length > 0) {
+    const above = left.pop() as Node | null
+    const current = left.pop() as Node
+    work()
+    visitor(current, above)
+    pushChildren(left, current)
+  }
+}
 
+/** Adds a node's children to a list that's read from its end, each with its parent after it: the first is read first */
+function pushChildren(left: (Node | null)[], node: Node): void {
+  const from = left.length
   for (const key of Object.keys(node)) {
     if (key === 'start' || key === 'end' || key === 'loc' || key === 'type') continue
     const val = (node as any)[key]
     if (Array.isArray(val)) {
-      for (const item of val) {
-        if (item && typeof item === 'object' && item.type) {
-          walkAST(item, visitor, node)
-        }
-      }
+      for (const item of val) if (item && typeof item === 'object' && item.type) left.push(node, item)
     } else if (val && typeof val === 'object' && val.type) {
-      walkAST(val, visitor, node)
+      left.push(node, val)
     }
   }
+  // Pushed as parent, child and turned around: child, parent, with the last child first
+  for (let a = from, b = left.length - 1; a < b; a++, b--) [left[a], left[b]] = [left[b], left[a]]
 }
 
 // Prisma's raw queries. As a tag, each sends what the template interpolates as parameters
@@ -307,26 +328,21 @@ export function subtreeContains(
   skip?: Set<Node>,
   parent: Node | null = null,
 ): boolean {
-  if (skip?.has(node)) return false
-  if (predicate(node, parent)) return true
-  for (const key of Object.keys(node)) {
-    if (key === 'start' || key === 'end' || key === 'loc' || key === 'type') continue
-    const val = (node as any)[key]
-    if (Array.isArray(val)) {
-      for (const item of val) {
-        if (item && typeof item === 'object' && item.type) {
-          if (subtreeContains(item, predicate, skip, node)) return true
-        }
-      }
-    } else if (val && typeof val === 'object' && val.type) {
-      if (subtreeContains(val, predicate, skip, node)) return true
-    }
+  const left: (Node | null)[] = [node, parent]
+  while (left.length > 0) {
+    const above = left.pop() as Node | null
+    const current = left.pop() as Node
+    if (skip?.has(current)) continue
+    work()
+    if (predicate(current, above)) return true
+    pushChildren(left, current)
   }
   return false
 }
 
 // The source with these nodes' code blanked out, keeping offsets
 export function blankNodes(content: string, nodes: { start?: number | null; end?: number | null }[]): string {
+  work(content.length / 100)
   const ranges = nodes.filter(n => typeof n.start === 'number' && typeof n.end === 'number').sort((a, b) => a.start! - b.start!)
   let code = ''
   let at = 0

@@ -7,6 +7,7 @@ import { SQL_SAFE_ORMS } from '../utils/frameworks.js'
 import { packageOf } from '../utils/package-scope.js'
 import { readSqlStrings } from '../utils/sql.js'
 import type { TakesIn } from '../utils/sql.js'
+import { readValues } from '../utils/values.js'
 import type { Node } from '@babel/types'
 
 // A statement with a + after it. In two steps: one regex for both tries every keyword of a long
@@ -110,6 +111,17 @@ function addBuilt(queries: Queries, from: number, to: number, query: BuiltQuery)
 const TAKEN_IN = '\0'
 // How many texts a name is read as, when a list or a `?:` makes it one of several
 const MAX_TEXTS = 8
+// How long a text the names of a file may add up to, and all of a file's together: `b = a + a`,
+// `c = b + b` and so on is as long as memory after thirty lines
+const MAX_TEXT = 10_000
+const MAX_CONSTANTS = 5_000_000
+
+/** Two texts put together. One that's long enough gets no longer, and only says whether more was taken in */
+const glue = (left: string, right: string, limit: number): string =>
+  left.length < limit ? left + right : right.includes(TAKEN_IN) && !left.endsWith(TAKEN_IN) ? left + TAKEN_IN : left
+
+/** A query is read as far as it's written, however long. It's what names multiply it by that has a limit */
+const lengthOf = (node: Node): number => Math.max(MAX_TEXT, (node.end ?? 0) - (node.start ?? 0))
 
 /** What a file's names hold, read once a query takes one in */
 interface Names {
@@ -129,9 +141,9 @@ const isConstant = (texts: string[]): boolean => !texts.some(text => text.includ
  * them in step with the other: the first of each, then the second of each. So a `?:` written
  * twice, or a name used twice, reads the same way both times
  */
-function joined(left: string[], right: string[]): string[] {
+function joined(left: string[], right: string[], limit = MAX_TEXT): string[] {
   const count = Math.max(left.length, right.length)
-  return Array.from({ length: count }, (_, i) => left[i % left.length] + right[i % right.length])
+  return Array.from({ length: count }, (_, i) => glue(left[i % left.length], right[i % right.length], limit))
 }
 
 /**
@@ -145,10 +157,10 @@ function textsOf(node: Node, names: Names): string[] {
   node = unwrapExpression(node)
   if (node.type === 'StringLiteral' || node.type === 'NumericLiteral') return [String(node.value)]
   if (node.type === 'Identifier') return names.constantOf(node) ?? [TAKEN_IN]
-  if (node.type === 'BinaryExpression' && node.operator === '+') return joined(textsOf(node.left, names), textsOf(node.right, names))
+  if (node.type === 'BinaryExpression' && node.operator === '+') return joined(textsOf(node.left, names), textsOf(node.right, names), lengthOf(node))
   if (node.type === 'ConditionalExpression') {
     const either = [...textsOf(node.consequent, names), ...textsOf(node.alternate, names)]
-    return isConstant(either) ? either : [TAKEN_IN]
+    return isConstant(either) ? either.slice(0, MAX_TEXTS) : [TAKEN_IN]
   }
   if (node.type === 'TemplateLiteral') {
     const written = node.quasis.map(quasi => quasi.value.cooked ?? quasi.value.raw)
@@ -158,9 +170,10 @@ function textsOf(node: Node, names: Names): string[] {
       return isConstant(texts) ? texts : [TAKEN_IN]
     })
     // In step, as joined() has them. Each text is put together once, however many `${}` it has
+    const limit = lengthOf(node)
     const count = held.reduce((most, texts) => Math.max(most, texts.length), 1)
     return Array.from({ length: count }, (_, i) =>
-      written.map((text, at) => at < held.length ? text + held[at][i % held[at].length] : text).join(''))
+      written.reduce((all, text, at) => glue(all, at < held.length ? text + held[at][i % held[at].length] : text, limit), ''))
   }
   return [TAKEN_IN]
 }
@@ -268,13 +281,13 @@ interface Built {
 }
 
 /**
- * A string built for a raw call, reported where it starts. `pieces` are the texts of what a
+ * A string built for a raw call, reported where it starts. `pieces` is every text of what a
  * name appends to it with `+=`: SQL of the same query, read after the string's own. A query
  * that can be several texts is critical if one of them is
  */
-function addQuery(queries: Queries, call: RawCall, built: Built, pieces: string[][] = []): void {
+function addQuery(queries: Queries, call: RawCall, built: Built, pieces: string[] = ['']): void {
   if (!built.node.loc) return
-  const whole = pieces.reduce(joined, built.texts)
+  const whole = joined(built.texts, pieces, lengthOf(built.node))
   // The statement is the string's own: which piece comes first isn't read
   const critical = !TAG_CALLED.test(call.method) && call.alone && built.texts.some(takesValues) && !whole.every(takesNamesOnly)
   addBuilt(queries, built.node.loc.start.line, built.node.loc.end.line, { method: call.method, how: built.how, critical })
@@ -288,8 +301,9 @@ function addQuery(queries: Queries, call: RawCall, built: Built, pieces: string[
  */
 function readName(queries: Queries, call: RawCall, binding: Binding, names: Names): void {
   const pieces = binding.values.filter(value => value.append).map(value => value.node)
-  const appended = pieces.map(piece => textsOf(piece, names))
-  const grown = !appended.every(isConstant)
+  // Put together once, however many strings the name is set to
+  const appended = pieces.map(piece => textsOf(piece, names)).reduce((all, piece) => joined(all, piece), [''])
+  const grown = !isConstant(appended)
   // Whether the file shows a string the name starts as: a parameter or a call's result isn't one
   let shown = false
   for (const { node, append } of binding.values) {
@@ -355,6 +369,7 @@ function readNames(program: Node): Names {
   let loops: Map<Binding | undefined, Node> | undefined
   const memo = new Map<Binding, string[] | null>()
   let notOnlyRead: Set<string> | undefined
+  let length = 0
 
   /** What the `for…of` loop that declares a variable goes over, if a loop does */
   const listOf = (variable: Binding): Node | undefined => {
@@ -397,6 +412,7 @@ function readNames(program: Node): Names {
       if (!binding?.constant) return null
       const known = memo.get(binding)
       if (known !== undefined) return known
+      if (length > MAX_CONSTANTS) return null
       // Until it's read: a name whose value leads back to it holds no constant
       memo.set(binding, null)
       // A `const` with no value of its own is a loop's, or taken out of something
@@ -405,6 +421,7 @@ function readNames(program: Node): Names {
       // A long list, or a `?:` between names that are each a `?:`, is read in its first few texts
       texts = texts && isConstant(texts) ? texts.slice(0, MAX_TEXTS) : null
       if (texts && value) names.constants.push(value.node)
+      for (const text of texts ?? []) length += text.length
       memo.set(binding, texts)
       return texts
     },
@@ -444,6 +461,9 @@ function readTree(ast: NonNullable<FileContext['ast']>): Queries {
       else if (call.method === 'Prisma.raw' && string.loc && isRequestText(string)) {
         const critical = unwrapExpression(query).type !== 'ConditionalExpression'
         addBuilt(queries, string.loc.start.line, string.loc.end.line, { method: call.method, how: 'request', critical })
+      } else if (call.method === 'Prisma.raw' && string.loc && readValues(ast.program).isTyped(string)) {
+        // Prisma.raw(body.sort), under a name that may have been checked on the way
+        addBuilt(queries, string.loc.start.line, string.loc.end.line, { method: call.method, how: 'request', critical: false })
       }
     }
   }
@@ -453,7 +473,10 @@ function readTree(ast: NonNullable<FileContext['ast']>): Queries {
   for (const { call, query } of calls) {
     const name = unwrapExpression(query)
     const binding = name.type === 'Identifier' ? names.bindingOf(name) : undefined
-    if (binding) named.set(binding, [...(named.get(binding) ?? []), call])
+    if (!binding) continue
+    const handedTo = named.get(binding)
+    if (handedTo) handedTo.push(call)
+    else named.set(binding, [call])
   }
   for (const [binding, handedTo] of named) {
     // One call that passes values says the query has places for them, as in
@@ -508,20 +531,24 @@ function stringEnd(text: string, open: number): number {
   return -1
 }
 
+// How many templates one in another in another are read
+const MAX_NESTED = 100
+
 /** Index of the backtick that closes the template opened at `open`, past each `${}` and what it nests, or -1 */
-function templateEnd(text: string, open: number): number {
+function templateEnd(text: string, open: number, depth = 0): number {
+  if (depth > MAX_NESTED) return -1
   for (let i = open + 1; i < text.length; i++) {
     if (text[i] === '\\') i++
     else if (text[i] === '`') return i
     else if (text[i] === '$' && text[i + 1] === '{') {
-      let depth = 0
+      let braces = 0
       for (i++; i < text.length; i++) {
         const ch = text[i]
         if (ch === '`' || ch === '"' || ch === "'") {
-          i = ch === '`' ? templateEnd(text, i) : stringEnd(text, i)
+          i = ch === '`' ? templateEnd(text, i, depth + 1) : stringEnd(text, i)
           if (i === -1) return -1
-        } else if (ch === '{') depth++
-        else if (ch === '}' && --depth === 0) break
+        } else if (ch === '{') braces++
+        else if (ch === '}' && --braces === 0) break
       }
     }
   }

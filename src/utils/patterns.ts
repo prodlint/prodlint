@@ -96,6 +96,23 @@ export function closingBrace(code: string, open: number): number {
   return -1
 }
 
+// The rules a file turns off in the comments it starts with. Read once: a file can have thousands of findings
+const disabledByFile = new WeakMap<string[], Set<string>>()
+
+function disabledIn(lines: string[]): Set<string> {
+  let disabled = disabledByFile.get(lines)
+  if (disabled) return disabled
+  disabledByFile.set(lines, disabled = new Set())
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (trimmed === '') continue
+    if (!trimmed.startsWith('//') && !trimmed.startsWith('/*')) break // The first line of code
+    const match = trimmed.match(/prodlint-disable\s+(.+)/)
+    for (const id of match ? match[1].split(/[\s,]+/) : []) if (id) disabled.add(id)
+  }
+  return disabled
+}
+
 /**
  * Check if line is suppressed by a prodlint-disable comment
  */
@@ -104,19 +121,7 @@ export function isLineSuppressed(
   lineIndex: number,
   ruleId: string,
 ): boolean {
-  // Check file-level disable
-  for (const line of lines) {
-    const trimmed = line.trim()
-    if (trimmed === '' || trimmed.startsWith('//') || trimmed.startsWith('/*')) {
-      const match = trimmed.match(/prodlint-disable\s+(.+)/)
-      if (match) {
-        const ids = match[1].split(/[\s,]+/).filter(Boolean)
-        if (ids.includes(ruleId)) return true
-      }
-      continue
-    }
-    break // Stop at first non-comment, non-empty line
-  }
+  if (disabledIn(lines).has(ruleId)) return true
 
   // Check line-level disable (previous line)
   if (lineIndex > 0) {

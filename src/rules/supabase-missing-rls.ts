@@ -21,6 +21,15 @@ function withoutComments(sql: string): string {
   let out = ''
   let i = 0
   while (i < sql.length) {
+    // A string, whole: '/*' in array['image/*'] starts no comment
+    if (sql[i] === "'") {
+      const end = sql.indexOf("'", i + 1)
+      if (end !== -1) {
+        out += sql.slice(i, end + 1)
+        i = end + 1
+        continue
+      }
+    }
     const close = sql.startsWith('--', i) ? '\n' : sql.startsWith('/*', i) ? '*/' : null
     if (!close) {
       out += sql[i++]

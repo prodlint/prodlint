@@ -38,8 +38,9 @@ function fallbacksIn(program: Node): { name: string; line: number; column: numbe
       const env = read(node.left)
       if (env) add(env.name, env.at, node.right)
     } else if (node.type === 'ConditionalExpression') {
+      // Only where it's the secret or the fallback: SECRET ? 'set' : 'missing' shows neither
       const env = read(node.test)
-      if (env) add(env.name, env.at, node.alternate)
+      if (env && read(node.consequent)?.name === env.name) add(env.name, env.at, node.alternate)
     } else if (node.type === 'VariableDeclarator' && node.id.type === 'ObjectPattern' && node.init && isProcessEnv(node.init)) {
       for (const p of node.id.properties) {
         if (p.type === 'ObjectProperty' && p.key.type === 'Identifier' && p.value.type === 'AssignmentPattern') add(p.key.name, p, p.value.right)

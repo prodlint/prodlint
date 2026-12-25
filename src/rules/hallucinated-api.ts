@@ -97,6 +97,8 @@ const FLATTENED_ERROR_FIELD = /^(?:fieldErrors|formErrors)$/
 const FUNCTION = /^(?:FunctionDeclaration|FunctionExpression|ArrowFunctionExpression|ObjectMethod|ClassMethod|ClassPrivateMethod)$/
 const SCOPE = /^(?:Program|BlockStatement|StaticBlock|TSModuleBlock|ForStatement|ForInStatement|ForOfStatement|CatchClause|SwitchStatement)$/
 const MAX_DEPTH = 6
+// How far back in a && b && c && … to look for a check
+const MAX_CONDITIONS = 50
 
 const isMember = (node: Node): node is Member => node.type === 'MemberExpression' || node.type === 'OptionalMemberExpression'
 const isCall = (node: Node): node is Call => node.type === 'CallExpression' || node.type === 'OptionalCallExpression'
@@ -370,9 +372,21 @@ function returnTypeOf(fn: Node): Node | null {
   return annotation?.type === 'TSTypeAnnotation' ? annotation.typeAnnotation : null
 }
 
+// What each type turned out to be. `type Foo = Foo | Foo | …` is read again for each member otherwise
+const typeKinds = new WeakMap<Node, Kind>()
+
 /** What a declared type says a value is */
 function typeKind(type: Node | null | undefined, file: FileReader, depth = 0): Kind {
   if (!type || depth > MAX_DEPTH) return null
+  const known = typeKinds.get(type)
+  if (known !== undefined) return known
+  typeKinds.set(type, null) // Until it's read: one made of itself says nothing
+  const kind = readType(type, file, depth)
+  typeKinds.set(type, kind)
+  return kind
+}
+
+function readType(type: Node, file: FileReader, depth: number): Kind {
   switch (type.type) {
     case 'TSStringKeyword': case 'TSArrayType': case 'TSTupleType': case 'TSTemplateLiteralType':
       return 'plain'
@@ -597,13 +611,14 @@ function sameRef(a: Node, b: Node): boolean {
 }
 
 /** Does `test` check that `receiver` has the method: `'contains' in a`, `typeof a.contains === 'function'`, `a.contains`? */
-function checksFor(test: Node, receiver: Node, method: string): boolean {
+function checksFor(test: Node, receiver: Node, method: string, depth = 0): boolean {
+  if (depth > MAX_CONDITIONS) return false
   test = bare(test)
   const isMethod = (node: Node) => {
     node = bare(node)
     return isMember(node) && propertyName(node) === method && sameRef(node.object, receiver)
   }
-  if (test.type === 'LogicalExpression') return test.operator === '&&' && (checksFor(test.left, receiver, method) || checksFor(test.right, receiver, method))
+  if (test.type === 'LogicalExpression') return test.operator === '&&' && (checksFor(test.left, receiver, method, depth + 1) || checksFor(test.right, receiver, method, depth + 1))
   if (isMethod(test)) return true
   if (test.type !== 'BinaryExpression') return false
   if (test.operator === 'in') return test.left.type === 'StringLiteral' && test.left.value === method && sameRef(test.right, receiver)

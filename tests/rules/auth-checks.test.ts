@@ -492,9 +492,42 @@ describe('auth-checks when the auth middleware matcher excludes /api', () => {
     'await currentUser()', 'await requireUser()', 'await requireAdmin()', 'await verifySession(req)', 'await getCurrentUser(req)',
     'await getUser()', 'await validateRequest()', 'await checkAuth(req)', 'assertAuthenticated(req)', "await requireRole('admin')",
     "await getCurrentUser(req.headers.get('cookie'))", 'await lib.getSessionUser(await cookies())',
-    "req.headers.get('x-cron-secret')", "req.nextUrl.searchParams.get('secret')",
+    "req.headers.get('x-cron-secret') === process.env.CRON_SECRET", "req.nextUrl.searchParams.get('secret') === expected",
+    "isValidApiKey(req.headers.get('x-api-key'))", 'await user.comparePassword(password)', 'await bcrypt.compare(password, user.password)',
   ])('passes a handler that calls %s', (guard) => {
     expect(severities(`export async function DELETE(req) {\n  const who = ${guard}\n  if (!who) return deny()\n  await db.note.delete({ where: { id: 1 } })\n}`)).toEqual([])
+  })
+
+  // Asks for something, and the code doesn't show it's checked: worth a look, not a failed build
+  it.each([
+    "req.headers.get('x-cron-secret')", "req.nextUrl.searchParams.get('token')", 'await validateRequest(req)', 'await checkAccess(projectId)',
+  ])('lowers a handler that only calls %s', (guard) => {
+    expect(severities(`export async function DELETE(req) {\n  const who = ${guard}\n  if (!who) return deny()\n  await db.note.delete({ where: { id: 1 } })\n}`)).toEqual(['warning'])
+  })
+
+  it('takes a 401 for a check it cannot read', () => {
+    expect(severities("export async function DELETE(req) {\n  const who = await whoami(req)\n  if (!who) return new Response(null, { status: 401 })\n  await db.note.delete({ where: { id: 1 } })\n}")).toEqual(['warning'])
+  })
+
+  // Each was taken for a login check, and none is one
+  it.each([
+    ['hashing a new password', 'app/api/users/[id]/route.ts', "export async function PATCH(req, { params }) { const { password } = await req.json(); await db.user.update({ where: { id: params.id }, data: { password: await bcrypt.hash(password, 10) } }) }"],
+    ['an admin made by anyone', 'app/api/admin/users/route.ts', "export async function POST(req) { const { password } = await req.json(); await db.user.create({ data: { password: await hash(password, 10) } }) }"],
+    ["a workout's session", 'app/api/workout-sessions/[id]/route.ts', 'export async function DELETE(req) { await db.workout.delete({ where: { id: 1 } }) }'],
+    ["a chat's session", 'app/api/chat/sessions/[id]/route.ts', 'export async function DELETE(req) { await db.chat.delete({ where: { id: 1 } }) }'],
+    ['what was sent, by a name about users', 'app/api/members/route.ts', 'export async function POST(req) { const data = validateUser(await req.json()); await db.user.create({ data }) }'],
+    ['a role out of the body', 'app/api/members/route.ts', 'export async function POST(req) { const { role } = await req.json(); validateRole(role); await db.user.create({ data: { role } }) }'],
+    ['someone else, by an ID', 'app/api/users/[id]/route.ts', 'export async function DELETE(req, context) { const user = await getUser(context.params.id); await db.user.delete({ where: { id: user.id } }) }'],
+    ['a token that is an ID', 'app/api/nft/route.ts', "export async function DELETE(req) { const id = req.nextUrl.searchParams.get('tokenId'); await db.nft.delete({ where: { id } }) }"],
+    ['how long a password is', 'app/api/users/[id]/route.ts', 'export async function PUT(req) { const { password } = await req.json(); validatePassword(password); await db.user.update({ data: { password } }) }'],
+    ['sending a newsletter out', 'app/api/newsletter/send/route.ts', 'export async function POST(req) { await mailer.send(await req.json()) }'],
+    ['deleting feedback', 'app/api/feedback/[id]/route.ts', 'export async function DELETE(req) { await db.feedback.delete({ where: { id: 1 } }) }'],
+  ])('is not cleared by %s', (_, path, code) => {
+    expect(severities(code, path)).toEqual(['critical'])
+  })
+
+  it('lowers a sign-up, which can ask no one', () => {
+    expect(severities('export async function POST(req) { const { password } = await req.json(); await db.user.create({ data: { password: await bcrypt.hash(password, 10) } }) }', 'app/api/users/route.ts')).toEqual(['info'])
   })
 
   it('follows a handler into the functions of its file', () => {
@@ -554,10 +587,10 @@ describe('auth-checks when the auth middleware matcher excludes /api', () => {
       ['router.route()', express + `app.route('/users/:id')\n  .get(list)\n  .delete(${WRITE})`, 5],
       ['a wrapped handler', express + `app.delete('/users/:id', asyncHandler(${WRITE}))`, 3],
       ['a handler with a name', express + `const remove = ${WRITE}\napp.delete('/users/:id', remove)`, 4],
-      ['Hono, chained', "import { Hono } from 'hono'\nexport default new Hono()\n  .get('/a', (c) => c.text('a'))\n  .post('/users', async (c) => { await db.users.insert(await c.req.json()) })", 4],
-      ['Fastify', "import Fastify from 'fastify'\nconst fastify = Fastify()\nfastify.post('/users', { schema }, async (request) => { await db.users.insert(request.body) })", 3],
-      ['Fastify.route()', "import Fastify from 'fastify'\nconst fastify = Fastify()\nfastify.route({ method: 'POST', url: '/users', handler: async (request) => { await db.users.insert(request.body) } })", 3],
-      ['a function that is handed the app', "import type { Express } from 'express'\nexport function routes(app: Express) {\n  app.post('/users', async (req, res) => { await db.users.insert(req.body) })\n}", 3],
+      ['Hono, chained', "import { Hono } from 'hono'\nexport default new Hono()\n  .get('/a', (c) => c.text('a'))\n  .post('/notes', async (c) => { await db.notes.insert(await c.req.json()) })", 4],
+      ['Fastify', "import Fastify from 'fastify'\nconst fastify = Fastify()\nfastify.post('/notes', { schema }, async (request) => { await db.notes.insert(request.body) })", 3],
+      ['Fastify.route()', "import Fastify from 'fastify'\nconst fastify = Fastify()\nfastify.route({ method: 'POST', url: '/notes', handler: async (request) => { await db.notes.insert(request.body) } })", 3],
+      ['a function that is handed the app', "import type { Express } from 'express'\nexport function routes(app: Express) {\n  app.post('/notes', async (req, res) => { await db.notes.insert(req.body) })\n}", 3],
       ['a check that comes after it', express + `app.delete('/users/:id', ${WRITE})\napp.use(requireAuth)`, 3],
       ['a check on another path', express + `app.use('/admin', requireAuth)\napp.delete('/users/:id', ${WRITE})`, 4],
       ['a session store, which checks nothing', express + `app.use(session({ secret }))\napp.use(authLimiter)\napp.delete('/users/:id', ${WRITE})`, 5],
@@ -583,7 +616,6 @@ describe('auth-checks when the auth middleware matcher excludes /api', () => {
 
     it.each([
       ['a login', "app.post('/login', async (req, res) => { await db.sessions.create(req.body) })"],
-      ['a sign-up, by the password it takes', "app.post('/', async (req, res) => { await db.users.create({ password: await bcrypt.hash(req.body.password, 10) }) })"],
       ['a read', "app.get('/users', async (req, res) => { res.json(await db.users.all()) })"],
     ])('leaves %s', (_, code) => {
       expect(server(express + code)).toEqual([])
@@ -598,8 +630,11 @@ describe('auth-checks when the auth middleware matcher excludes /api', () => {
     it('rates what only computes as a warning, and what may be checked out of sight as info', () => {
       expect(server(express + "app.post('/add', (req, res) => { res.json({ sum: req.body.a + req.body.b }) })")).toEqual([[3, 'warning']])
       expect(server(express + "app.post('/users', users.create)")).toEqual([[3, 'info']])
+      expect(server(express + "app.post('/users', async (req, res) => { await db.users.create({ password: await bcrypt.hash(req.body.password, 10) }) })")).toEqual([[3, 'warning']])
+      expect(server(express + "app.post('/admin/users', async (req, res) => { await db.users.create(req.body) })")).toEqual([[3, 'critical']])
+      expect(server(express + "app.post('/contact', async (req, res) => { await mailer.send(req.body) })")).toEqual([[3, 'info']])
+      expect(server(express + `app.delete('/users/:id', ${WRITE})`, makeProject(), 'examples/basic/server.ts')).toEqual([[3, 'info']])
       expect(server(express + `app.delete('/users/:id', ${WRITE})\napp.listen(3000, '127.0.0.1')`)).toEqual([[3, 'info']])
-      expect(server(express + `app.delete('/users/:id', ${WRITE})`, makeProject({ guardsRouters: true }))).toEqual([[3, 'info']])
     })
 
     it('counts the open routes of a file once', () => {
@@ -611,7 +646,7 @@ describe('auth-checks when the auth middleware matcher excludes /api', () => {
       const auth = async (files: Record<string, string>) => (await scanFiles({ 'package.json': '{ "dependencies": { "express": "5.0.0" } }', ...files })).findings.filter(f => f.ruleId === 'auth-checks').map(f => `${f.file} ${f.severity}`)
       const router = `const router = require('express').Router()\nrouter.delete('/:id', ${WRITE})\nmodule.exports = router`
       expect(await auth({ 'routes/users.js': router, 'app.js': "const app = require('express')()\napp.use('/users', require('./routes/users'))" })).toEqual(['routes/users.js critical'])
-      expect(await auth({ 'routes/users.js': router, 'app.js': "const app = require('express')()\napp.use('/users', requireAuth, require('./routes/users'))" })).toEqual(['routes/users.js info'])
+      expect(await auth({ 'routes/users.js': router, 'app.js': "const app = require('express')()\napp.use('/users', requireAuth, require('./routes/users'))" })).toEqual([])
     })
   })
 })

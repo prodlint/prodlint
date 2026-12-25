@@ -1,11 +1,13 @@
 import { readdir } from 'node:fs/promises'
 import { resolve, posix } from 'node:path'
-import { readProjectFile } from './project-files.js'
+import { isProjectFolder, readProjectFile } from './project-files.js'
 import type { ProjectContext, TsconfigScope } from '../types.js'
 
 // A file's config is the tsconfig.json nearest above it, or the jsconfig.json of a folder
 // that has no tsconfig.json: the same options for a JavaScript project
 const CONFIG_NAMES = ['tsconfig.json', 'jsconfig.json']
+// How many configs one can extend, by way of the ones it extends
+const MAX_INHERITED = 100
 const CONFIG_FILE = /(?:^|\/)[tj]sconfig\.json$/
 
 // The extensions TypeScript adds to an import that has none: 'main' is main.ts, and a
@@ -133,6 +135,8 @@ async function readConfigFile(root: string, file: string): Promise<ConfigFile | 
 async function readBaseUrl(root: string, baseUrl: string): Promise<Pick<TsconfigScope, 'baseUrlFolders' | 'baseUrlModules'>> {
   const baseUrlFolders = new Set<string>()
   const baseUrlModules = new Set<string>()
+  // A link out of the project would say which names there are outside it
+  if (!await isProjectFolder(root, baseUrl)) return { baseUrlFolders, baseUrlModules }
 
   let entries: import('node:fs').Dirent[]
   try {
@@ -193,7 +197,7 @@ export async function readTsconfigs(root: string, files: string[]): Promise<Map<
     let { baseUrl, paths } = own
     const met = new Set([file])
     const next = [...own.parents]
-    while (next.length > 0 && (baseUrl === null || paths === null)) {
+    while (next.length > 0 && met.size < MAX_INHERITED && (baseUrl === null || paths === null)) {
       const parent = next.pop()!
       if (met.has(parent)) continue
       met.add(parent)

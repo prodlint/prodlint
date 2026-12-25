@@ -1,6 +1,6 @@
 import type { Rule, Finding, FileContext, ProjectContext } from '../types.js'
-import { isCommentLine } from '../utils/patterns.js'
-import { walkAST, subtreeContains, unwrapExpression } from '../utils/ast.js'
+import { isCommentLine, isTestFile } from '../utils/patterns.js'
+import { getImportSources, walkAST, subtreeContains, unwrapExpression } from '../utils/ast.js'
 import { calledName, isConstantName, readValues } from '../utils/values.js'
 import type { Values } from '../utils/values.js'
 import type { Node, CallExpression, MemberExpression } from '@babel/types'
@@ -55,12 +55,21 @@ function isSanitized(value: Node, sanitizedNames: Set<string>): boolean {
   return isSanitizerCall(value)
 }
 
-// Turns text into HTML that shows it: escapeHtml(name), encodeURIComponent(id)
-const ESCAPES = /escape|sanitize|encode|DOMPurify/i
+// Turns text into HTML that shows it: escapeHtml(name), encodeURIComponent(id), he.encode(text). Not
+// unescape(), which does the opposite
+const ESCAPES = /^(?:_?esc(?:ape)?(?:d|_?(?:html|xml|text|attr(?:ibute)?s?|markup|chars|string|entities))*|(?:html|xml|text)_?(?:escape|encode|entities)\w*|encode(?:URI(?:Component)?|_?(?:html|xml|entities)\w*)?|sanitize\w*|xss|filterXSS)$/i
 // An import that's a file's address, or its text: import logo from './logo.svg'
 const ASSET = /\.(?:svg|png|jpe?g|gif|webp|avif|ico|css|html?)(?:\?.*)?$|^\//
-// What a library draws, and not what someone wrote: a QR code, a diagram, highlighted code
-const DRAWN = /svg|qr_?code|^qr$|mermaid|katex|highlight|shiki|renderToString|renderToStaticMarkup/i
+// What a library draws, and not what someone wrote: a QR code, a diagram, highlighted code. By the
+// name of what it gives and by the library, which the file has to import: `svgContent` can be a prop
+const DRAWN = /svg|qr_?code|^qr$|mermaid|katex|highlight|shiki|barcode|chart|diagram|renderToString|renderToStaticMarkup/i
+// By the package's whole name: @/lib/prisma isn't prismjs
+const DRAWS = /^(?:shiki|@shikijs\/.*|mermaid|katex|(?:rehype|remark)-katex|@?qr-?code[\w-]*|qrcode\.react|highlight\.js|lowlight|prismjs|prism-react-renderer|refractor|jsbarcode|bwip-js|viz\.js|@viz-js\/.*|@?graphviz[\w-]*|mathjax[\w-]*|@multiavatar\/.*|@dicebear\/.*|jdenticon|react-dom\/server)(?:\/.*)?$/i
+const CODE_NAME = /^(?:html|code|highlighted\w*)$/
+const MARKDOWN = /^(?:marked|markdown-it|showdown|snarkdown|micromark|remark(?:-.*)?|rehype-raw|turndown|he|html-react-parser)$/
+const TRANSLATES = /^(?:\$?t|_t|tr|translate|i18n|gettext|__)$/
+// What goes in an analytics or a chat snippet: an ID, a key, a domain
+const SNIPPET_VALUE = /(?:^|[a-z\d_])(?:id|ids|key|token|nonce|domain|host|src|url|version|locale|lang|theme|config|env|currency|layer|name)$|^(?:id|key|token|nonce|domain|host|src|url|config|theme|storageKey|defaultTheme|attribute)$/i
 
 /** The `__html` of a dangerouslySetInnerHTML value, or the value itself */
 function htmlOf(value: Node): Node {
@@ -71,10 +80,21 @@ function htmlOf(value: Node): Node {
   return html?.type === 'ObjectProperty' ? html.value : value
 }
 
+/** Whether a function of the file escapes HTML: it writes &lt;, sets textContent, or calls what does */
+const escapesHtml = (fn: Node): boolean => subtreeContains(fn, n =>
+  (n.type === 'StringLiteral' && /&(?:lt|#0*60|#x0*3c);/i.test(n.value)) || (n.type === 'Identifier' && n.name === 'textContent') || isSanitizerCall(n))
+
+/** Whether a call escapes: by what the function does where the file has it, else by its name */
+function isEscaped(node: Node, values: Values): boolean {
+  if (node.type !== 'CallExpression' && node.type !== 'OptionalCallExpression') return false
+  const own = values.functionOf(unwrapExpression(node.callee))
+  return own ? escapesHtml(own) : ESCAPES.test(calledName(node))
+}
+
 /** Whether nothing in a piece of HTML comes from outside the source, or it's a number or escaped */
 function isHarmlessHtml(node: Node, values: Values): boolean {
   node = unwrapExpression(node)
-  if (values.isConstant(node) || values.isNumber(node) || isConstantName(node) || ESCAPES.test(calledName(node))) return true
+  if (values.isConstant(node) || values.isNumber(node) || (isConstantName(node) && !values.isTyped(node)) || isEscaped(node, values)) return true
   if (node.type === 'Identifier') return ASSET.test(values.importOf(node) ?? '')
   if (node.type === 'TemplateLiteral') return node.expressions.every(e => isHarmlessHtml(e, values))
   if (node.type === 'BinaryExpression') return node.operator === '+' && isHarmlessHtml(node.left, values) && isHarmlessHtml(node.right, values)
@@ -84,17 +104,62 @@ function isHarmlessHtml(node: Node, values: Values): boolean {
 }
 
 /**
- * How bad unsanitized HTML is, or null when it's fixed text. In a <style> it's CSS, which runs
- * nothing: a theme's colors, as in shadcn's chart. In a <script> it's a snippet with an ID in it,
- * and what a library draws isn't what a visitor wrote: both are worth a look, not a failed build
+ * Whether a script shows something put into it that isn't what a snippet takes: `"${user.name}"`, and
+ * not gtag('config', '${measurementId}'). What a call gives is out of sight, and so is a script
+ * that's all somewhere else
  */
-function rateHtml(value: Node, tag: string | undefined, values: Values): Severity | null {
+function putsDataIn(script: Node, values: Values, depth = 0): boolean {
+  script = unwrapExpression(script)
+  if (depth > 5 || isHarmlessHtml(script, values)) return false
+  if (script.type === 'Identifier') {
+    // const themeScript = `(${setTheme.toString()})()`
+    const set = values.bindingOf(script)?.values ?? []
+    if (depth === 0) return set.length === 1 && putsDataIn(set[0].node, values, depth + 1)
+    return !SNIPPET_VALUE.test(script.name)
+  }
+  const parts = script.type === 'TemplateLiteral' ? script.expressions : script.type === 'BinaryExpression' ? [script.left, script.right] : null
+  if (parts) return parts.some(part => putsDataIn(part, values, depth + 1))
+  return depth > 0 && script.type === 'MemberExpression' && script.property.type === 'Identifier' &&
+    (/^name$/i.test(script.property.name) || !SNIPPET_VALUE.test(script.property.name))
+}
+
+/**
+ * Whether a library the file imports drew it: await codeToHtml(code), hljs.highlight(code).value,
+ * highlighter.codeToHtml(code) of a highlighter it made, or a useMemo() of one of those
+ */
+function isDrawn(html: Node, values: Values, depth = 0): boolean {
+  html = unwrapExpression(html)
+  if (depth > 5) return false
+  if (html.type === 'Identifier') return values.setFrom(html).some(from => isDrawn(from, values, depth + 1))
+  if (html.type === 'MemberExpression') return isDrawn(html.object, values, depth + 1)
+  if (html.type !== 'CallExpression') return false
+  if (DRAWS.test(values.importedAs(html.callee)?.source ?? '')) return true
+  const callee = unwrapExpression(html.callee)
+  if (callee.type === 'MemberExpression' && isDrawn(callee.object, values, depth + 1)) return true
+  const [callback] = html.arguments
+  return calledName(html) === 'useMemo' && callback?.type === 'ArrowFunctionExpression' && callback.body.type !== 'BlockStatement' && isDrawn(callback.body, values, depth + 1)
+}
+
+/**
+ * How bad unsanitized HTML is, or null when it's fixed text. CSS that the code puts together for a
+ * <style> is a theme's colors, as in shadcn's chart; CSS from somewhere else can close the tag. In a
+ * <script> an ID is a snippet's, and what a library draws isn't what a visitor wrote: both are worth
+ * a look, not a failed build
+ */
+function rateHtml(value: Node, tag: string | undefined, values: Values, draws: boolean): Severity | null {
   const html = unwrapExpression(htmlOf(value))
   if (isHarmlessHtml(html, values)) return null
-  if (values.isRequest(html)) return 'critical'
-  if (tag === 'style') return 'info'
-  const name = html.type === 'Identifier' ? html.name : calledName(html)
-  return tag === 'script' || DRAWN.test(name) ? 'warning' : 'critical'
+  if (values.isTyped(html)) return 'critical'
+  if (tag === 'style') return html.type === 'Identifier' || html.type === 'MemberExpression' ? 'warning' : 'info'
+  if (tag === 'script') return putsDataIn(html, values) ? 'critical' : 'warning'
+  const name = html.type === 'Identifier' ? html.name : html.type === 'MemberExpression' && html.property.type === 'Identifier' ? html.property.name : calledName(html)
+  // t('login.title'): the project's own translations
+  if (html.type === 'CallExpression' && TRANSLATES.test(calledName(html)) && html.arguments[0]?.type === 'StringLiteral' && html.arguments.length === 1) return 'warning'
+  // drawMermaid(source) of another file may do what a library's would. highlightMatch() of this one shows
+  const elsewhere = html.type === 'CallExpression' && !values.functionOf(unwrapExpression(html.callee))
+  // const html = await codeToHtml(code): shiki's, whatever it's put in
+  if (isDrawn(html, values) || (draws && CODE_NAME.test(name))) return 'warning'
+  return DRAWN.test(name) && (draws || elsewhere || /^qr|qr_?code/i.test(name)) ? 'warning' : 'critical'
 }
 
 export const unsafeHtmlRule: Rule = {
@@ -106,6 +171,9 @@ export const unsafeHtmlRule: Rule = {
   fileExtensions: ['ts', 'tsx', 'js', 'jsx'],
 
   check(file: FileContext, _project: ProjectContext): Finding[] {
+    // A test shows its HTML to no one
+    if (isTestFile(file.relativePath)) return []
+
     const findings: Finding[] = []
 
     // AST path
@@ -120,9 +188,12 @@ export const unsafeHtmlRule: Rule = {
           }
         })
 
+        // Next to a markdown library, `html` can be what that made of someone's text
+        const sources = getImportSources(file.ast).map(({ source }) => source)
+        const draws = sources.some(source => DRAWS.test(source)) && !sources.some(source => MARKDOWN.test(source))
         // Read at the first one found
         let known: Values | undefined
-        const rate = (value: Node, tag?: string) => rateHtml(value, tag, known ??= readValues(file.ast!.program))
+        const rate = (value: Node, tag?: string) => rateHtml(value, tag, known ??= readValues(file.ast!.program), draws)
         // The props of a compiled element: jsx('style', { dangerouslySetInnerHTML: … })
         const tags = new Map<Node, string>()
 
