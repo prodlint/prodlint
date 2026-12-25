@@ -1,18 +1,27 @@
 import type { Rule, Finding, FileContext, ProjectContext } from '../types.js'
 import { isCommentLine } from '../utils/patterns.js'
-import { walkAST, isTaggedTemplateSql, unwrapExpression } from '../utils/ast.js'
+import { walkAST, isTaggedTemplateSql, isUserInputNode, unwrapExpression } from '../utils/ast.js'
 import { bindNames } from '../utils/scopes.js'
 import type { Binding } from '../utils/scopes.js'
 import { SQL_SAFE_ORMS } from '../utils/frameworks.js'
 import { packageOf } from '../utils/package-scope.js'
 import type { Node } from '@babel/types'
 
+// A statement with a + after it. In two steps: one regex for both tries every keyword of a long
+// line against every space in it, and took 13 seconds on 8 KB
+const CONCATENATED_SQL = {
+  test(line: string): boolean {
+    const statement = line.search(/(?:SELECT|INSERT|UPDATE|DELETE|DROP)\b/)
+    return statement !== -1 && /\+\s*\w/.test(line.slice(statement))
+  },
+}
+
 // Patterns for unsafe SQL construction
-const SQL_INJECTION_PATTERNS = [
+const SQL_INJECTION_PATTERNS: { pattern: { test(line: string): boolean }; message: string }[] = [
   // Template literals with SQL keywords and interpolation
   { pattern: /`\s*(?:SELECT|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE)\b[^`]*\$\{/, message: 'SQL query built with template literal interpolation — use parameterized queries' },
   // String concatenation with SQL
-  { pattern: /(?:SELECT|INSERT|UPDATE|DELETE|DROP)\b.*['"]?\s*\+\s*\w/, message: 'SQL query built with string concatenation — use parameterized queries' },
+  { pattern: CONCATENATED_SQL, message: 'SQL query built with string concatenation — use parameterized queries' },
   // .query() or .execute() with template literal
   { pattern: /\.(?:query|execute|raw)\s*\(\s*`[^`]*\$\{/, message: 'Database query with template literal interpolation — use parameterized queries' },
 ]
@@ -55,7 +64,8 @@ function takesValues(sql: string): boolean {
   return word !== undefined && TAKES_VALUES.has(word.toUpperCase())
 }
 
-type How = 'interpolation' | 'concatenation'
+/** `request`: not built at all, but the request's own text (isRequestText) */
+type How = 'interpolation' | 'concatenation' | 'request'
 
 /** A string built from values and handed to one of Prisma's raw calls */
 interface BuiltQuery {
@@ -166,6 +176,27 @@ function branches(node: Node): Node[] {
 function howBuilt(node: Node): How | null {
   if (node.type === 'TemplateLiteral') return 'interpolation'
   return node.type === 'BinaryExpression' && node.operator === '+' ? 'concatenation' : null
+}
+
+// What gives back the text it's called on, or most of it. replace() isn't one: it can clean it
+const KEEPS_TEXT_METHOD = '(?:toString|trim|trimStart|trimEnd|toLowerCase|toUpperCase|join|concat|slice|substring)'
+const KEEPS_TEXT = new RegExp(`^${KEEPS_TEXT_METHOD}$`)
+
+/**
+ * Whether a string is the request's own text: req.query.sort, searchParams.get('sort') ?? 'id',
+ * req.body.ids.join(','). One that's only looked up by it (SORTS[req.query.sort]) or that a
+ * function returns for it (sortColumn(req.query.sort)) isn't: that's what checking it against
+ * a fixed list looks like
+ */
+function isRequestText(node: Node): boolean {
+  node = unwrapExpression(node)
+  if (isUserInputNode(node)) return true
+  if (node.type === 'LogicalExpression') return node.operator !== '&&' && (isRequestText(node.left) || isRequestText(node.right))
+  if (node.type !== 'CallExpression' && node.type !== 'OptionalCallExpression') return false
+  const { callee } = node
+  if (callee.type === 'Identifier') return callee.name === 'String' && node.arguments.length > 0 && isRequestText(node.arguments[0])
+  if (callee.type !== 'MemberExpression' && callee.type !== 'OptionalMemberExpression') return false
+  return callee.property.type === 'Identifier' && !callee.computed && KEEPS_TEXT.test(callee.property.name) && isRequestText(callee.object)
 }
 
 const QUOTED_NAME = /^[\w$\0]+$/
@@ -283,19 +314,19 @@ function readName(queries: Queries, call: RawCall, binding: Binding, names: Name
 const LIST_READ = /^(?:length|includes|indexOf|join|map|forEach|filter|some|every|find|slice)$/
 
 /**
- * Whether nothing in the file can add to an array a `const` holds: the file names it only to
- * declare it, to loop over it or to read it, and doesn't export it. By the name alone, whichever
- * declaration each mention is of, so a push() to anything called that says no. A property or a
- * key of that name (`out.tables`, `{ tables: [] }`) isn't a mention of it
+ * The names whose array something in the file could add to. Nothing can when the file names it
+ * only to declare it, to loop over it or to read it, and doesn't export it. By the name alone,
+ * whichever declaration each mention is of, so a push() to anything called that counts. A property
+ * or a key of that name (`out.tables`, `{ tables: [] }`) isn't a mention of it. All of them at
+ * once: a walk for each list took half a minute in a file with thousands
  */
-function onlyRead(program: Node, name: string): boolean {
-  let read = true
+function namesNotOnlyRead(program: Node): Set<string> {
+  const names = new Set<string>()
   walkAST(program, (node, parent) => {
-    if (node.type === 'ExportNamedDeclaration') {
-      const declares = node.declaration?.type === 'VariableDeclaration' ? node.declaration.declarations : []
-      if (declares.some(({ id }) => id.type === 'Identifier' && id.name === name)) read = false
+    if (node.type === 'ExportNamedDeclaration' && node.declaration?.type === 'VariableDeclaration') {
+      for (const { id } of node.declaration.declarations) if (id.type === 'Identifier') names.add(id.name)
     }
-    if (node.type !== 'Identifier' || node.name !== name || !parent) return
+    if (node.type !== 'Identifier' || !parent) return
     if (parent.type === 'VariableDeclarator' && parent.id === node) return
     // A loop over it, and a type made of it: (typeof tables)[number]
     if (parent.type === 'ForOfStatement' || parent.type === 'TSTypeQuery') return
@@ -305,9 +336,9 @@ function onlyRead(program: Node, name: string): boolean {
     }
     // A key, which `{ tables }` has too, next to the value: that one is a mention
     if (parent.type === 'ObjectProperty' && parent.key === node && !parent.computed) return
-    read = false
+    names.add(node.name)
   })
-  return read
+  return names
 }
 
 /**
@@ -321,7 +352,7 @@ function readNames(program: Node): Names {
   let bound: Map<Node, Binding> | undefined
   let loops: Map<Binding | undefined, Node> | undefined
   const memo = new Map<Binding, string[] | null>()
-  const read = new Map<string, boolean>()
+  let notOnlyRead: Set<string> | undefined
 
   /** What the `for…of` loop that declares a variable goes over, if a loop does */
   const listOf = (variable: Binding): Node | undefined => {
@@ -341,8 +372,9 @@ function readNames(program: Node): Names {
     if (list.type === 'Identifier') {
       const array = names.bindingOf(list)
       const held = array?.constant ? array.values[0] : undefined
-      if (!read.has(list.name)) read.set(list.name, onlyRead(program, list.name))
-      if (!held || !read.get(list.name)) return null
+      if (!held) return null
+      notOnlyRead ??= namesNotOnlyRead(program)
+      if (notOnlyRead.has(list.name)) return null
       list = unwrapExpression(held.node)
     }
     // A list with nothing in it has no text to read
@@ -405,6 +437,12 @@ function readTree(ast: NonNullable<FileContext['ast']>): Queries {
       }
       const how = howBuilt(string)
       if (how) addQuery(queries, call, { node: string, how, texts })
+      // Not built, but what someone sent: SQL in a tag that otherwise parameterizes. One picked
+      // by a `?:` may have been checked by it: ALLOWED.includes(req.query.sort) ? … : 'id'
+      else if (call.method === 'Prisma.raw' && string.loc && isRequestText(string)) {
+        const critical = unwrapExpression(query).type !== 'ConditionalExpression'
+        addBuilt(queries, string.loc.start.line, string.loc.end.line, { method: call.method, how: 'request', critical })
+      }
     }
   }
   // A query built into a variable and handed over by name: followed to what the file sets the
@@ -419,7 +457,8 @@ function readTree(ast: NonNullable<FileContext['ast']>): Queries {
     // One call that passes values says the query has places for them, as in
     // params.length ? run(sql, ...params) : run(sql)
     const alone = handedTo.every(call => call.alone)
-    for (const { method } of handedTo) readName(queries, { method, alone }, binding, names)
+    // Two calls to one method read a name the same way
+    for (const method of new Set(handedTo.map(call => call.method))) readName(queries, { method, alone }, binding, names)
   }
   // A constant that a query takes in has nothing built into it either, where it's declared
   for (const value of names.constants) {
@@ -543,6 +582,25 @@ function passesMore(text: string, at: number): boolean {
   return false
 }
 
+// isRequestText() as the text has it: the whole argument, with what follows a ?? or a || let be
+const TEXT_REQUEST = new RegExp(
+  '^(?:String\\s*\\(\\s*)?' +
+  '(?:req(?:uest)?\\.(?:query|body|params)\\.\\w+|(?:[\\w$]+\\.)*(?:searchParams|formData)\\.get\\([^()]*\\))' +
+  `(?:\\)|\\s+as\\s+\\w+|\\.${KEEPS_TEXT_METHOD}\\([^()]*\\))*\\s*(?:(?:\\?\\?|\\|\\|).*)?$`, 's')
+// Longer than that isn't a column or a direction someone picked
+const MAX_REQUEST_TEXT = 300
+
+/** The end of the argument at `start`, if all of it is the request's own text, or -1 */
+function requestTextEnd(text: string, start: number): number {
+  let depth = 0
+  const limit = Math.min(text.length, start + MAX_REQUEST_TEXT)
+  for (let i = start; i < limit; i++) {
+    if (text[i] === '(') depth++
+    else if (text[i] === ')' && depth-- === 0) return TEXT_REQUEST.test(text.slice(start, i)) ? i : -1
+  }
+  return -1
+}
+
 function readText(file: FileContext): Queries {
   const queries: Queries = { safe: new Set(), built: new Map(), builtLines: new Set() }
   const text = file.content
@@ -594,7 +652,11 @@ function readText(file: FileContext): Queries {
     } else if (method !== 'Prisma.sql' && (text[i] === '(' || text.startsWith('?.(', i))) {
       const at = pastSpace(text, text.indexOf('(', i) + 1)
       const built = builtText(text, at)
-      if (!built) continue
+      if (!built) {
+        const end = method === 'Prisma.raw' ? requestTextEnd(text, at) : -1
+        if (end !== -1) addBuilt(queries, lineOf(at), lineOf(end), { method, how: 'request', critical: true })
+        continue
+      }
       const start = /['"`]/.test(text[at]) ? text.slice(at + 1, built.end) : ''
       const critical = !TAG_CALLED.test(method) && takesValues(start) && !passesMore(text, at)
       addBuilt(queries, lineOf(at), lineOf(built.end), { method, how: built.how, critical })
@@ -605,6 +667,12 @@ function readText(file: FileContext): Queries {
 
 /** What to say about a built query, and what to do instead */
 function report(query: BuiltQuery): { message: string; fix: string } {
+  if (query.how === 'request') {
+    return {
+      message: `${query.method}() given request input — it goes into the query as written, so whoever sends it writes SQL`,
+      fix: "Check it against a fixed list of columns or keywords first. If it's a value, interpolate it in the tagged template without Prisma.raw()",
+    }
+  }
   const how = query.how === 'interpolation' ? 'template literal interpolation' : 'string concatenation'
   if (query.method === 'Prisma.raw') {
     return {

@@ -18,8 +18,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **A repo could hang the scan.** Two links to their own folder made the search for nested
   `package.json` files endless, and a `matcher` in `middleware.ts` could hold a regex that never
   finishes. Links aren't followed there now, and a matcher that takes over 250 ms counts as one
-  that can't be read. A session check in `server-action-auth` that slowed to a crawl on a long
-  line is linear too.
+  that can't be read. Two checks that slowed to a crawl on a long line are linear now: a session
+  check in `server-action-auth`, and `sql-injection`'s search for a `+`.
 - **A repo's links and workspace globs could reach outside it.** `package.json`, `tsconfig.json`,
   the middleware and the workspaces' manifests are now read like source files: not through a link
   that leaves the project, not over 1 MB. A workspace glob like `../*` or `/usr/**` is ignored.
@@ -146,6 +146,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
     included, whose lines are otherwise skipped. It's a warning unless it holds a whole
     statement. `Prisma.raw()` given what a call returns isn't reported, in a tagged template or
     out. Given a name, it's read as any query handed over by name is: the next entry.
+  - **`Prisma.raw()` given request input is critical**, in a tagged template too:
+    `Prisma.raw(req.query.sort)`, `Prisma.raw(searchParams.get('sort') ?? 'id')`. In a `?:` that
+    may have checked it, it's a warning. What only looks something up by it
+    (`SORTS[req.query.sort]`) isn't reported.
   - A constant handed to one of these calls is no longer reported for a `+` in its SQL.
   - **Unchanged:** everything that isn't Prisma's is still reported by the line patterns, and
     still lowered in a project with an ORM: `db.query()`, `knex.raw()`, `sequelize.query()`. A

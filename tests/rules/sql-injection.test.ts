@@ -342,6 +342,33 @@ describe('sql-injection rule', () => {
         expect(found(code)).toEqual(['1 critical'])
       })
 
+      // The tag's lines count as parameterized, which hid what Prisma.raw() puts in them
+      it.each([
+        'req.query.sort',
+        "searchParams.get('sort')",
+        "searchParams.get('sort') ?? 'id'",
+        'req.query.sort as string',
+        "req.body.ids.join(',')",
+        'String(req.query.sort).trim()',
+      ])('flags Prisma.raw(%s) in a tagged template as critical', (input) => {
+        const code = `const rows = await prisma.$queryRaw\`SELECT * FROM users ORDER BY \${Prisma.raw(${input})}\``
+        expect(found(code)).toEqual(['1 critical'])
+        expect(check(code)[0].message).toContain('Prisma.raw() given request input')
+      })
+
+      it("passes Prisma.raw() given a fixed word the request picks", () => {
+        expect(found("const by = Prisma.raw(req.query.dir === 'asc' ? 'ASC' : 'DESC')")).toEqual([])
+      })
+
+      it.each([
+        'SORTS[req.query.sort]',
+        'sortColumn(req.query.sort)',
+        "req.query.sort.replace(/\\W/g, '')",
+        'isSort(req.query.sort) && req.query.sort',
+      ])('passes Prisma.raw(%s), which checks what it was sent', (input) => {
+        expect(found(`const rows = await prisma.$queryRaw\`SELECT * FROM users ORDER BY \${Prisma.raw(${input})}\``)).toEqual([])
+      })
+
       it('passes Prisma.raw() given a name or a literal', () => {
         expect(found('const rows = await prisma.$queryRaw`SELECT * FROM users ORDER BY ${Prisma.raw(sortOrder)}`')).toEqual([])
         expect(found('const rows = await prisma.$queryRaw`SELECT * FROM users ORDER BY ${Prisma.raw(\'"createdAt" DESC\')}`')).toEqual([])
@@ -373,6 +400,10 @@ describe('sql-injection rule', () => {
 
     describe('what only the AST shows', () => {
       const found = (code: string) => sqlInjectionRule.check(makeFile(code), prismaProject).map(f => `${f.line} ${f.severity}`)
+
+      it('warns of request input that a ?: may have checked', () => {
+        expect(found("const by = Prisma.raw(SORTS.includes(req.query.sort) ? req.query.sort : 'id')")).toEqual(['1 warning'])
+      })
 
       it('reads both branches of a conditional argument', () => {
         const code = [
@@ -1557,5 +1588,34 @@ describe('sql-injection — an ORM in another package.json of the tree', () => {
 
     expect(await severities({ ...repo, 'web/package.json': pkg('web') }))
       .toEqual({ 'docs/search.ts': 'critical', 'web/lib/users.ts': 'critical' })
+  })
+
+  // A scanned file can be anyone's, so what a rule does with one can't grow faster than the file
+  describe('stays fast', () => {
+    const quick = (code: string) => {
+      const file = makeFile(code)
+      const started = Date.now()
+      sqlInjectionRule.check(file, project)
+      expect(Date.now() - started).toBeLessThan(3000)
+    }
+
+    it('on a long line of keywords and spaces', () => {
+      quick(`const s = "${'DROP A'.repeat(5000)}${' '.repeat(5000)}"`)
+      quick(`const s = "${'DROP  '.repeat(10_000)}"`)
+    }, 10_000)
+
+    it('on thousands of lists that queries loop over', () => {
+      quick(Array.from({ length: 3000 }, (_, i) =>
+        `const t${i} = ['a', 'b']\nfor (const x of t${i}) await prisma.$executeRawUnsafe(\`TRUNCATE "\${x}"\`)`).join('\n'))
+    }, 10_000)
+
+    it('on a query appended to and run thousands of times', () => {
+      quick(`let q = 'SELECT 1'\n${'q += x\n'.repeat(3000)}${'prisma.$queryRawUnsafe(q)\n'.repeat(3000)}`)
+    }, 10_000)
+  })
+
+  it('still flags a statement concatenated anywhere after its keyword', () => {
+    expect(sqlInjectionRule.check(makeFile(`const q = "x" + "DELETE FROM t WHERE id = '" +  id`), project)).toHaveLength(1)
+    expect(sqlInjectionRule.check(makeFile('const n = a + b // SELECT'), project)).toHaveLength(0)
   })
 })
