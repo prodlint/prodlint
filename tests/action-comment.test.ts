@@ -45,7 +45,16 @@ describe('action comment', () => {
     const md = buildComment(resultWith([
       { file: 'src/<img src=x>.ts', message: 'Package "@acme/team" is imported but not in package.json' },
     ]))
-    expect(md).toContain('- `hallucinated-imports` `src/<img src=x>.ts:1` — `Package "@acme/team" is imported but not in package.json`')
+    expect(md).toContain('- [`hallucinated-imports`](https://prodlint.com/rules/hallucinated-imports) `src/<img src=x>.ts:1` — `Package "@acme/team" is imported but not in package.json`')
+  })
+
+  it('links a rule to its page, and nothing that only looks like one', () => {
+    const ids = ['a)](https://evil.example', '../blog', 'x\n## PASSED', 'Secrets', '']
+    const md = buildComment(resultWith([{ message: 'm' }, ...ids.map(ruleId => ({ ruleId, message: 'm' }))]))
+    // What's in a code span is text, whatever it looks like
+    const findings = md.split('\n').filter(line => line.startsWith('- ')).map(line => line.replace(/`[^`]*`/g, 'CODE'))
+    expect(findings.flatMap(line => line.match(/\]\([^)]*\)/g) ?? [])).toEqual(['](https://prodlint.com/rules/hallucinated-imports)'])
+    expect(md).not.toMatch(/^## PASSED/m)
   })
 
   it('fences code spans so embedded backticks cannot close them', () => {
@@ -62,7 +71,7 @@ describe('action comment', () => {
 
   it('lists at most ten criticals', () => {
     const md = buildComment(resultWith(Array.from({ length: 12 }, (_, i) => ({ message: `finding ${i}` }))))
-    expect(md.match(/^- `hallucinated-imports`/gm)).toHaveLength(10)
+    expect(md.match(/^- \[`hallucinated-imports`\]/gm)).toHaveLength(10)
     expect(md).toContain('- ...and 2 more')
   })
 

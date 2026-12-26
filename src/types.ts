@@ -12,6 +12,8 @@ export interface Finding {
   severity: Severity
   category: Category
   fix?: string
+  /** The rule's page, with an example and the fix. scan() sets it on every finding */
+  url?: string
 }
 
 export interface FileContext {

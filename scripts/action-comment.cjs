@@ -32,6 +32,13 @@ function inlineCode(value) {
   return `${fence}${pad}${text}${pad}${fence}`;
 }
 
+// The rule's page, with an example and the fix. Only for what can be a rule's id, so nothing
+// else gets into the address
+function ruleLink(ruleId) {
+  const code = inlineCode(ruleId);
+  return /^[a-z][a-z0-9-]{0,60}$/.test(String(ruleId)) ? `[${code}](https://prodlint.com/rules/${ruleId})` : code;
+}
+
 // For table cells: escape every character with markdown meaning, backslash first.
 function plain(value) {
   return singleLine(value).replace(/[\\`*_{}[\]()<>#|~!&]/g, '\\$&');
@@ -67,7 +74,7 @@ function buildComment(result) {
   if (criticals.length > 0) {
     lines.push('', '### Critical Issues', '');
     for (const f of criticals.slice(0, MAX_CRITICALS)) {
-      lines.push(`- ${inlineCode(f.ruleId)} ${inlineCode(`${f.file}:${Number(f.line) || 0}`)} — ${inlineCode(f.message)}`);
+      lines.push(`- ${ruleLink(f.ruleId)} ${inlineCode(`${f.file}:${Number(f.line) || 0}`)} — ${inlineCode(f.message)}`);
     }
     if (criticals.length > MAX_CRITICALS) {
       lines.push(`- ...and ${criticals.length - MAX_CRITICALS} more`);

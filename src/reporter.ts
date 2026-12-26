@@ -3,6 +3,7 @@ import type { ScanResult, Finding, Rule } from './types.js'
 import { rules } from './rules/index.js'
 import { getVersion } from './utils/version.js'
 import { printable, printablePath } from './utils/printable.js'
+import { ruleUrl } from './utils/rule-url.js'
 
 const SEVERITY_COLORS = {
   critical: pc.red,
@@ -193,7 +194,7 @@ export function reportSarif(result: ScanResult): string {
       defaultConfiguration: {
         level: SARIF_SEVERITY_MAP[rule?.severity ?? 'info'] ?? 'note',
       },
-      helpUri: `https://prodlint.com/rules/${id}`,
+      helpUri: ruleUrl(id),
     }
   })
 
