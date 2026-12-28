@@ -1,0 +1,32 @@
+# Temporary: tries the Action with this branch's build, and is removed before the merge
+name: Try the Action
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  try:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: clean, path: src, comment: 'false', ignore: '', expect: success }
+          - { name: criticals, path: tests/fixtures/readme-demo, comment: 'false', ignore: '', expect: failure }
+          - { name: ignored, path: tests/fixtures/readme-demo, comment: 'false', ignore: 'app/**, lib/*.{ts,js}', expect: success }
+          - { name: no-permission, path: src, comment: 'true', ignore: '', expect: success }
+    name: try (${{ matrix.name }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: npm ci --ignore-scripts && npm run build && npm pack && sed -i "s|npx -y prodlint@0.12.0|npx -y -p file:$GITHUB_WORKSPACE/prodlint-0.12.0.tgz prodlint|" action.yml && grep -n "npx -y" action.yml
+      - id: action
+        continue-on-error: true
+        uses: ./
+        with:
+          path: ${{ matrix.path }}
+          comment: ${{ matrix.comment }}
+          ignore: ${{ matrix.ignore }}
+      - run: |
+          echo "outcome ${{ steps.action.outcome }}, score ${{ steps.action.outputs.score }}, critical ${{ steps.action.outputs.critical }}"
+          head -40 "$RUNNER_TEMP/prodlint-comment.md"
+          test "${{ steps.action.outcome }}" = "${{ matrix.expect }}"
