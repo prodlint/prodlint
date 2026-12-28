@@ -14,12 +14,12 @@ on:
         required: true
         type: string
 
-# Least privilege by default; each job widens only what it needs.
 # Two releases close together finish in order, so v1 ends on the newer one
 concurrency:
   group: release
   cancel-in-progress: false
 
+# Least privilege by default; each job widens only what it needs.
 permissions: {}
 
 # The tag being released, under either trigger. Steps read it from the environment
