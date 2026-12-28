@@ -111,6 +111,14 @@ describe('isLineSuppressed', () => {
     expect(isLineSuppressed(lines, 1, 'secrets')).toBe(false)
   })
 
+  it('suppresses a whole file in SQL and .env files, and under a #! line', () => {
+    expect(isLineSuppressed(['-- prodlint-disable supabase-missing-rls', '', 'CREATE TABLE t ();'], 2, 'supabase-missing-rls')).toBe(true)
+    expect(isLineSuppressed(['# prodlint-disable next-public-sensitive', 'A=1'], 1, 'next-public-sensitive')).toBe(true)
+    expect(isLineSuppressed(['#!/usr/bin/env node', '// prodlint-disable secrets', 'x()'], 2, 'secrets')).toBe(true)
+    // Below the first line of code it's too late, as before
+    expect(isLineSuppressed(['CREATE TABLE t ();', '-- prodlint-disable supabase-missing-rls'], 0, 'supabase-missing-rls')).toBe(false)
+  })
+
   it('suppresses with file-level prodlint-disable', () => {
     const lines = [
       '// prodlint-disable secrets',

@@ -16,7 +16,7 @@ We aim to respond within 48 hours and will work with you to understand and addre
 
 ## Scope
 
-This policy covers the `prodlint` npm package, the GitHub Action (`action.yml`), and the MCP server (`prodlint-mcp`).
+This policy covers the `prodlint` npm package, the GitHub Action (`action.yml`), the MCP server (`prodlint-mcp`), and the website prodlint.com with its hosted MCP server.
 
 ## Supported Versions
 

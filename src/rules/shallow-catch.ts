@@ -25,6 +25,16 @@ function reportsError(value: string, param: string | undefined): boolean {
 }
 
 /**
+ * Hands the caught error to a function: reject(e), logging.error(err), done(null, error). What that
+ * does with it is its own business. Not an `if (e instanceof X)`, which only looks at it.
+ */
+function handsOn(body: string, param: string | undefined): boolean {
+  if (!param || !/^[\w$]{1,60}$/.test(param)) return false
+  const name = param.replace(/\$/g, '\\$')
+  return new RegExp(`(?<![\\w$])(?!(?:if|while|switch|for|return|typeof|void)\\b)[\\w$]{1,60}\\s*\\((?:[^()]{0,300}[\\s,([{:])?${name}(?![\\w$])`).test(body)
+}
+
+/**
  * Score a catch block on error handling depth:
  * 0 = no handling: empty, or swallows the error (e.g. `return null`)
  * 1 = console.log only (decorative)
@@ -62,6 +72,8 @@ function scoreCatchBody({ text: body, empty, returned, param }: CatchBody): { sc
       /\bnotFound\s*\(/.test(body)) {
     score = 3
   }
+
+  if (score === 0 && handsOn(body, param)) score = 3
 
   const labels: Record<number, string> = {
     0: 'catch swallows the error',

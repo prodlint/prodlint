@@ -1,9 +1,10 @@
 import { parseArgs } from 'node:util'
 import { readFileSync, writeFileSync, existsSync, statSync } from 'node:fs'
-import { COULD_NOT_READ, scan } from './scanner.js'
+import { scan } from './scanner.js'
+import { newFindings, readBaseline, type BaselineEntry } from './utils/baseline.js'
 import { reportPretty, reportJson, reportSummary, reportSarif, reportWebPretty } from './reporter.js'
 import { getVersion } from './utils/version.js'
-import { runWebScan as runWebScanLocal, normalizeUrl, isPrivateHost, resolvesToPrivateAddress } from './web-scanner/index.js'
+import { runWebScan as runWebScanLocal, noAnswer, normalizeUrl, isPrivateHost, resolvesToPrivateAddress } from './web-scanner/index.js'
 import type { WebScanResult } from './web-scanner/index.js'
 import type { Severity, Finding } from './types.js'
 
@@ -13,19 +14,6 @@ const PROFILE_SEVERITY: Record<string, Severity> = {
   startup: 'critical',
   balanced: 'warning',
   strict: 'info',
-}
-
-interface BaselineEntry {
-  ruleId: string
-  file: string
-  line: number
-  message: string
-}
-
-function fingerprintFinding(f: Finding | BaselineEntry): string {
-  // A check that couldn't run is at line 1, where the baseline may have something it did find
-  const unread = f.message?.startsWith(COULD_NOT_READ) ? '::unread' : ''
-  return `${f.ruleId}::${f.file}::${f.line}${unread}`
 }
 
 async function main() {
@@ -68,6 +56,10 @@ async function main() {
     return
   }
 
+  if (positionals.length > 1) {
+    console.error(`prodlint scans one folder at a time, and got ${positionals.length}: ${positionals.join(', ')}`)
+    process.exit(2)
+  }
   const targetPath = positionals[0] ?? '.'
 
   // A path that isn't there used to scan nothing and report 100/100 with exit 0, which a
@@ -87,7 +79,11 @@ async function main() {
     }
     minSeverity = PROFILE_SEVERITY[profileName]
   } else {
-    minSeverity = (values['min-severity'] as Severity) ?? 'info'
+    minSeverity = values['min-severity'] as Severity
+    if (!Object.hasOwn(SEVERITY_RANK, minSeverity)) {
+      console.error(`Unknown severity: ${minSeverity}. Use critical, warning, or info.`)
+      process.exit(2)
+    }
   }
 
   const result = await scan({
@@ -129,13 +125,12 @@ async function main() {
       console.error('Run with --baseline-save first to create a baseline.')
       process.exit(2)
     }
-    const baselineData: BaselineEntry[] = JSON.parse(readFileSync(baselinePath, 'utf8'))
-    const baselineFingerprints = new Set(
-      baselineData.map(fingerprintFinding)
-    )
-    result.findings = result.findings.filter(
-      f => !baselineFingerprints.has(fingerprintFinding(f))
-    )
+    const baseline = readBaseline(readFileSync(baselinePath, 'utf8'))
+    if (!baseline) {
+      console.error(`${baselinePath} isn't a baseline. Save one with --baseline-save.`)
+      process.exit(2)
+    }
+    result.findings = newFindings(result.findings, baseline)
     // Recompute summary after baseline filtering
     result.summary = {
       critical: result.findings.filter(f => f.severity === 'critical').length,
@@ -176,6 +171,11 @@ async function runWebScan(url: string, opts: { json: boolean }) {
   }
 
   const result = await runWebScanLocal(normalizedUrl)
+  const unanswered = noAnswer(result)
+  if (unanswered) {
+    console.error(unanswered)
+    process.exit(2)
+  }
 
   if (opts.json) {
     console.log(JSON.stringify(result, null, 2))

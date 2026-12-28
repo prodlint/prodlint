@@ -76,7 +76,7 @@ function usesSupabase(sqlFiles: FileContext[], project: ProjectContext): boolean
 export const supabaseMissingRlsRule: Rule = {
   id: 'supabase-missing-rls',
   name: 'Missing Row-Level Security',
-  description: 'Detects SQL migrations that create tables without enabling Row-Level Security — all data is publicly accessible',
+  description: 'Detects SQL migrations that create tables without enabling Row-Level Security',
   category: 'security',
   severity: 'critical',
   fileExtensions: ['sql'],
@@ -120,7 +120,7 @@ export const supabaseMissingRlsRule: Rule = {
           file: file.relativePath,
           line: sql.slice(0, match.index).split('\n').length,
           column: 1,
-          message: `Table "${name}" created without ENABLE ROW LEVEL SECURITY — all rows are publicly accessible via the Supabase API`,
+          message: `Table "${name}" created without ENABLE ROW LEVEL SECURITY — any role with a grant on it, anon included, reaches every row through the Supabase API`,
           // A loop that enables it for a list of tables may cover this one
           severity: dynamic.has(project) ? 'warning' : 'critical',
           category: 'security',

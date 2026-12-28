@@ -1,12 +1,18 @@
-import { lstat, readdir, realpath as realPath, realpathSync, stat as statOf } from 'node:fs'
+import { lstat, lstatSync, readdir, realpath as realPath, realpathSync, stat as statOf } from 'node:fs'
 import type { FileSystemAdapter } from 'fast-glob'
 import { readFile, realpath, stat } from 'node:fs/promises'
-import { isAbsolute, relative, resolve, sep } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 // The scanned project may be someone else's: its links and globs don't get to choose what's
 // read outside it.
 
 export const MAX_FILE_SIZE = 1024 * 1024 // 1MB
+
+/** Whether a file of the project is one that readProjectFile() refuses for its size, and not a link */
+export function isTooLarge(root: string, relativePath: string): boolean {
+  const stats = lstatSync(join(root, relativePath), { throwIfNoEntry: false })
+  return stats !== undefined && stats.isFile() && stats.size > MAX_FILE_SIZE
+}
 
 /**
  * Whether `path` is `folder` or under it. relative() compares the way the platform does

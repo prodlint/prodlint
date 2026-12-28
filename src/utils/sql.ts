@@ -145,7 +145,7 @@ function cleansQuotes(node: Node, quote: At['quote']): boolean {
   if (!from.flags.includes('g')) return false
   if (quote !== null && from.pattern.includes(quote) && /^\(?['"]\)?$|^\[[^\]^][^\]]*\]$/.test(from.pattern)) return put === quote + quote || /^\$[&1]\$[&1]$/.test(put)
   // Everything but letters, digits and the like
-  return /^(?:\\W|\[\^(?:\\[wd]|\w-\w|\\?[\w.-])+\])\+?$/.test(from.pattern) && /^[\w-]*$/.test(put)
+  return /^(?:\\W|\[\^(?:\\?[\w.-])+\])\+?$/.test(from.pattern) && /^[\w-]*$/.test(put)
 }
 
 /** Reads one string of SQL, through the names it's put together from */

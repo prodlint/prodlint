@@ -75,7 +75,6 @@ describe('a hole that something about it once hid', () => {
     // Imports
     ['a type imported first', 'hallucinated-imports', db("import type { A } from 'left-out-pkg'\nimport { b } from 'left-out-pkg'\nexport const c: A = b()")],
     // Actions
-    ['a check in the action next to it', 'next-server-action-validation', { 'package.json': NEXT, 'app/actions.ts': "'use server'\nexport async function a(formData) { const n = formData.get('n'); if (typeof n !== 'string') return; await save(n) }\nexport async function b(formData) { await save(formData.get('m')) }" }],
     ['redirect() out of an import()', 'redirect-in-try-catch', { 'package.json': NEXT, 'app/actions.ts': "'use server'\nexport async function a() {\n  const { redirect } = await import('next/navigation')\n  try { await save(); redirect('/') } catch (e) { log(e) }\n}" }],
     ["redirect() of a workspace's package", 'redirect-in-try-catch', { 'package.json': NEXT, 'app/actions.ts': "import { redirect } from '@acme/i18n'\nexport async function a() { try { await save(); redirect('/') } catch (e) { log(e) } }" }],
     // Logins, Next.js
@@ -291,4 +290,11 @@ it('knows an alias of a list', async () => {
   const vite = (find: string) => ({ 'package.json': '{ "dependencies": { "react": "19.0.0" } }', 'vite.config.ts': `export default { resolve: { alias: [{ find: '${find}', replacement: './src' }] } }`, 'src/a.ts': "import x from 'ui/button'\nexport default x" })
   expect(await worst('hallucinated-imports', vite('ui'))).toBe('none')
   expect(await worst('hallucinated-imports', vite('other'))).toBe('critical')
+})
+
+// Its rule is a warning at most: what's written unchecked may be harmless
+it("doesn't let a check in one action stand for the action next to it", async () => {
+  const both = "'use server'\nexport async function a(formData) { const n = formData.get('n'); if (typeof n !== 'string') return; await save(n) }\nexport async function b(formData) { await save(formData.get('m')) }"
+  expect(await worst('next-server-action-validation', { 'package.json': NEXT, 'app/actions.ts': both })).toBe('warning')
+  expect(await worst('next-server-action-validation', { 'package.json': NEXT, 'app/actions.ts': both.replace(/\nexport async function b.*/, '') })).toBe('info')
 })

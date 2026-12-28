@@ -1,7 +1,7 @@
 import type { Rule, Finding, FileContext, ProjectContext } from '../types.js'
 import type { CallExpression, MemberExpression, Node, OptionalCallExpression, OptionalMemberExpression, Program } from '@babel/types'
 import { blankNodes, subtreeContains, unwrapExpression, walkAST } from '../utils/ast.js'
-import { asksOf } from '../utils/auth-calls.js'
+import { asksOf, sessionCheck } from '../utils/auth-calls.js'
 import { calledName } from '../utils/values.js'
 import { isApiRoute, isTestFile, nameWords, saysAuth, saysNoAuth } from '../utils/patterns.js'
 
@@ -12,7 +12,8 @@ const USE_SERVER = /^\s*['"]use server['"]/m
 const AUTH_PATTERNS = [
   /getServerSession\s*\(/,
   /getSession\s*\(/,
-  /\.auth\.getUser\s*\(/,
+  /\.auth\.get(?:User|Claims)\s*\(/,
+  /\bauth\.protect\s*\(/,
   /auth\(\)/,
   /authenticate\s*\(/,
   /isAuthenticated/,
@@ -1393,6 +1394,14 @@ export const serverActionAuthRule: Rule = {
       open = unchecked
     }
 
+    // Or in a helper, as Next.js's guide has it: await requireUser(), whose code checks the session
+    if (!hasAuth && file.ast) {
+      const asks = asksOf(file, project.servers?.modules, MORE_PATTERNS)
+      const asked = open.filter(action => asks.throughHelper(action))
+      checked = [...checked, ...asked]
+      open = open.filter(action => !asked.includes(action))
+    }
+
     // Actions built on an auth-checking client are covered. Next to other exports, their code
     // doesn't count as a mutation, and neither does the code of one that's public by design, or of
     // the helpers only those can reach.
@@ -1467,8 +1476,8 @@ export const serverActionAuthRule: Rule = {
             : `Server action ${does} without any authentication check — anyone can call this action${hasMutation ? '' : ' and spend your credits'}`,
       severity: middleware || limited ? 'info' : 'warning',
       fix: middleware
-        ? `Check the user in the action too, not only in middleware: const session = await auth(); if (!session) throw new Error("Unauthorized")${orLimit}${orRemove}`
-        : `Add auth check: const session = await auth(); if (!session) throw new Error("Unauthorized")${orLimit}${orRemove}`,
+        ? `Check the user in the action too, not only in middleware: ${sessionCheck(project)} throw new Error("Unauthorized")${orLimit}${orRemove}`
+        : `Add auth check: ${sessionCheck(project)} throw new Error("Unauthorized")${orLimit}${orRemove}`,
     }]
   },
 }

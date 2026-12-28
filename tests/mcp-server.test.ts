@@ -232,7 +232,7 @@ describe('MCP server over stdio (dist/mcp.js)', () => {
     expect(out.findings).toHaveLength(30)
     expect(out.findings.filter(f => f.severity === 'critical')).toHaveLength(out.summary.critical)
     expect(out.omitted).toBe(out.matched - 30)
-    expect(textOf(res)).toMatch(/### Findings, most severe first\n- \*\*\[critical\]\*\* `sql-injection`/)
+    expect(textOf(res)).toMatch(/### Findings, most severe first\n_.*_\n- \*\*\[critical\]\*\* `sql-injection`/)
     expect(textOf(res)).toContain(`...and ${out.omitted} more`)
 
     const tight = scanOutput(await client.callTool('scan', { path: project, maxFindings: 1 }))

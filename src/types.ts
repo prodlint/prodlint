@@ -71,6 +71,8 @@ export interface ProjectContext {
   packageScopes?: Map<string, PackageScope>
   gitignoreContent: string | null
   envInGitignore: boolean
+  /** Whether the scanned folder is the top of a git repository, so a missing .gitignore is really missing */
+  isGitRoot?: boolean
   allFiles: string[]
 }
 
@@ -113,6 +115,8 @@ export interface ScanResult {
   overallScore: number
   categoryScores: CategoryScore[]
   summary: { critical: number; warning: number; info: number }
+  /** Findings that a prodlint-disable comment left out of all of the above */
+  suppressed?: number
 }
 
 export interface ScanOptions {

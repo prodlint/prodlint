@@ -28,7 +28,7 @@ function worstAction(file: FileContext): { line: number; severity: Severity } | 
     const reads = [...file.content.slice(st.start ?? 0, st.end ?? 0).matchAll(new RegExp(FORM_DATA_GET, 'g'))]
     if (reads.length === 0) continue
     const checks = file.content.slice(st.start ?? 0, st.end ?? 0).match(CHECKED_BY_HAND)?.length ?? 0
-    const severity = checks === 0 ? 'critical' : checks < reads.length ? 'warning' : 'info'
+    const severity = checks < reads.length ? 'warning' : 'info'
     const line = file.content.slice(0, (st.start ?? 0) + reads[0].index).split('\n').length
     if (!worst || RANK[severity] > RANK[worst.severity]) worst = { line, severity }
   }
@@ -41,7 +41,8 @@ export const nextServerActionValidationRule: Rule = {
   name: 'Next.js Server Action Validation',
   description: 'Detects server actions using formData without schema validation — unvalidated user input',
   category: 'security',
-  severity: 'critical',
+  // What's written unchecked may be harmless, as in an API route, where input-validation warns too
+  severity: 'warning',
   fileExtensions: ['ts', 'tsx', 'js', 'jsx'],
 
   check(file: FileContext, _project: ProjectContext): Finding[] {
@@ -74,7 +75,7 @@ export const nextServerActionValidationRule: Rule = {
       line: reportLine,
       column: 1,
       message: 'Server action reads formData without schema validation — unvalidated user input',
-      severity: worst?.severity ?? 'critical',
+      severity: worst?.severity ?? 'warning',
       category: 'security',
       fix: 'Validate with Zod: const data = schema.safeParse(Object.fromEntries(formData))',
     }]

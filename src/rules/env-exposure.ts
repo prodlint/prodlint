@@ -37,6 +37,40 @@ function envReads(program: Node): Set<string> {
   return reads
 }
 
+/** The .env files that hold a machine's own values: .env itself, and the .local ones. At the root
+ * only: a folder below it may have a .gitignore of its own, which isn't read. */
+const isLocalEnv = (path: string) => /^\.env(?:(?:\.[\w-]{1,40})?\.local)?$/.test(path)
+
+/** Whether a .gitignore covers a file, by the patterns that name a file or a folder of any depth. */
+function ignores(gitignore: string, path: string): boolean {
+  const parts = path.split('/')
+  let ignored = false
+  for (const raw of gitignore.split(/\r?\n/)) {
+    const negated = raw.startsWith('!')
+    const pattern = raw.slice(negated ? 1 : 0).trim().replace(/^\*\*\//, '').replace(/\/+$/, '')
+    if (pattern === '' || pattern.startsWith('#')) continue
+    const anchored = pattern.includes('/')
+    const wanted = pattern.replace(/^\//, '').split('/')
+    const matches = (from: number) => wanted.every((glob, i) => from + i < parts.length && globMatches(glob, parts[from + i]))
+    const hit = anchored ? matches(0) : parts.some((_, i) => matches(i))
+    if (hit) ignored = !negated
+  }
+  return ignored
+}
+
+/** `*` and `?` in one segment, without a regex: the pattern comes from the scanned project. */
+function globMatches(glob: string, name: string): boolean {
+  let [g, n, star, retry] = [0, 0, -1, 0]
+  while (n < name.length) {
+    if (glob[g] === '*') [star, retry] = [g++, n]
+    else if (g < glob.length && (glob[g] === '?' || glob[g] === name[n])) { g++; n++ }
+    else if (star >= 0) [g, n] = [star + 1, ++retry]
+    else return false
+  }
+  while (glob[g] === '*') g++
+  return g === glob.length
+}
+
 export const envExposureRule: Rule = {
   id: 'env-exposure',
   name: 'Environment Variable Exposure',
@@ -50,18 +84,35 @@ export const envExposureRule: Rule = {
 
     // Check 1: .env not in .gitignore
     if (file.relativePath === '.gitignore') {
-      if (!project.envInGitignore) {
+      // A new project from a template has no .env yet, and nothing to protect
+      const exposed = project.allFiles.find(f => isLocalEnv(f) && !ignores(file.content, f))
+      if (exposed) {
         findings.push({
           ruleId: 'env-exposure',
           file: file.relativePath,
           line: 1,
           column: 1,
-          message: '.env is not listed in .gitignore — secrets may be committed',
+          message: `${exposed} is not covered by .gitignore — secrets may be committed`,
           severity: 'critical',
           category: 'security',
           fix: 'Add .env to .gitignore to prevent committing secrets',
         })
       }
+      return findings
+    }
+
+    // With no .gitignore at all, there was no file to report this on, and nothing was said
+    if (isLocalEnv(file.relativePath) && project.isGitRoot && project.gitignoreContent === null) {
+      findings.push({
+        ruleId: 'env-exposure',
+        file: file.relativePath,
+        line: 1,
+        column: 1,
+        message: `${file.relativePath} is in a repository without a .gitignore — secrets may be committed`,
+        severity: 'critical',
+        category: 'security',
+        fix: 'Add a .gitignore with .env* and node_modules in it. If the file was ever committed, change the secrets in it',
+      })
       return findings
     }
 

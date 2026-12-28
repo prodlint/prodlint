@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Commands
 
 ```bash
-npm run build        # tsup → dist/cli.js, dist/mcp.js, dist/index.js
+npm run build        # tsup → dist/cli.js, dist/mcp.js, dist/index.js, then scripts/notices.cjs
 npm run dev          # tsup --watch
 npm run test         # vitest run (vitest 5 needs Node >= 22.12)
 npm run test:watch   # vitest
@@ -32,11 +32,18 @@ cli.ts (parseArgs) → scanner.ts (scan)
   → file-walker.ts (fast-glob + default ignores)
   → readFileContext() per file (content, lines, commentMap, AST)
   → buildProjectContext() once, after every file is read (every package.json's deps, each package's frameworks, tsconfig paths, middleware)
-  → for each file × each rule: rule.check(file, project) → Finding[]
+  → for each file × each rule: rule.check(file, project) → Finding[], 20 s a file by the clock (utils/deadline.ts)
   → isLineSuppressed() filters suppressed findings
   → scorer.ts (per-rule caps + diminishing returns, overall = average)
   → reporter.ts (pretty terminal or JSON)
 ```
+
+### Bundling
+
+The published package has no dependencies: `tsup.config.ts` bundles them (`noExternal`), so everything in
+`package.json` is a devDependency, and a security fix in one of them needs a release of prodlint.
+`scripts/notices.cjs` writes the licence of each bundled package to `THIRD-PARTY-NOTICES.md` (in the npm
+package, not in git) and fails on a licence it doesn't allow. `tests/package.test.ts` checks the built files.
 
 ### Rule Interface
 
@@ -144,8 +151,11 @@ Project-level rules: `codebase-consistency`, `dead-exports`, `phantom-dependency
 - **Suppression**: `// prodlint-disable <ruleId>` (file-level) and `// prodlint-disable-next-line <ruleId>` (line-level), checked in `src/utils/patterns.ts`
 - **Critical means shown**: a critical fails a user's CI, so the code has to show the problem. What only may be one is a warning. When a rule is loosened, pin both sides in its test: what it now leaves, and the real problem next to it that must stay critical. `tests/holes.test.ts` has whole projects for both
 - **A name clears nothing the file can show**: `sanitizeInput()` that only trims, a handler called `webhookHandler`, `workout-sessions` and `validateUser(body)` all once hid real holes. Read the function, the binding or the module; where it's out of sight, lower the finding and don't drop it
-- **A scanned repo can be written to make a check slow or stop it**: no recursion on the tree's depth (`walkAST` and `subtreeContains` loop), memoise by node or binding, bound every quantifier of a regex that runs on a file (`\w{0,40}`, not `\w*…\w*`), and cap what names multiply to. What that misses, `src/utils/work.ts` stops: whatever follows a name or walks a tree calls `work()`, and `scanner.ts` gives each rule 10 million steps a file (28,000 files of public packages took 4 million at most) and the whole scan an allowance that grows with its files and their size (`limitEach`). Not counted, so read once and kept: regexes, joins, and anything done again for each route, line or mention
+- **A scanned repo can be written to make a check slow or stop it**: no recursion on the tree's depth (`walkAST` and `subtreeContains` loop), memoise by node or binding, bound every quantifier of a regex that runs on a file (`\w{0,40}`, not `\w*…\w*`), and cap what names multiply to. What that misses, `src/utils/work.ts` stops: whatever follows a name or walks a tree calls `work()`, and `scanner.ts` gives each rule 10 million steps a file (28,000 files of public packages took 4 million at most) and the whole scan an allowance that grows with its files and their size (`limitEach`). Not counted, so read once and kept: regexes, joins, and anything done again for each route, line or mention. For a regex that runs away there's `withDeadline()` (`utils/deadline.ts`): vm's timeout, the only thing that interrupts one, for all rules on a file together. It skips `finally` blocks, hence `forgetLimit()`
 - **A rule that throws or runs out is reported on the file**, as critical if it's a security rule: a check that couldn't run mustn't pass. `withLimit()` throws when its steps ran out even if the rule caught that error, since most rules fall back to the lines when the tree can't be read. A file that's too much for `readServers()` is reported by `auth-checks` (`Servers.failed`), because the other files' routes are judged without it. So don't catch an error to go on as if nothing was found, and delete a memo's provisional answer when what computes it throws, or the next to ask gets it. `calledName(node)` sees through an `await` and a cast: unwrap the node before reading its `.arguments`. `tests/hostile.test.ts` has the inputs that hung, crashed or hid something, and every call form in every wrapping
+- **A session that's only looked up is no check** (`idleMentions` in `auth-calls.ts`): `const session = await auth()` whose names never come back, and what's only logged, are read as if they weren't there. `jwt.decode()` verifies nothing, so an Authorization header next to it alone is a doubt. `clerkMiddleware()` counts as auth only with something in it that protects (`protect`, `userId`, `redirectToSignIn`)
+- **Baselines** (`src/utils/baseline.ts`): matched by rule, file and message, counted, without the line. So a rule that reports a file once has to say in its message what it covers, and changing a message brings its findings back for everyone with a baseline: say so in the changelog
+- **Hydration (hydration-mismatch)**: only a client component can mismatch, and only by a value that reaches its HTML. `renderedChanges` follows `Math.random()`, `Date.now()` and `new Date()` to text, to an attribute of a plain element, or into one variable that goes there. A handler, an effect, a ref, a key, a comparison, the year and a prop of another component aren't reported. In a server component the rule only reports browser globals. On 267 npm packages this dropped 76 findings and added none
 - **Context-aware severity**: Some rules downgrade severity based on project context (e.g., auth-checks and server-action-auth → info, not cleared, if auth middleware is detected)
 - **Middleware detection**: `hasAuthMiddleware` / the middleware half of `hasRateLimiting` come from `middleware.(ts|js)` or Next.js 16's `proxy.(ts|js)`, at the scanned root or in `src/` only. A monorepo app's own middleware (`apps/web/proxy.ts`) isn't read, so it can't vouch for the rest of the repo. `authMiddlewareExcludesApi` and `authMiddlewareExcludesPages` come from the same files' `config.matcher`; when two of them do auth, both matchers must agree. `rateLimitsInMiddleware` is stricter than `hasRateLimiting`: a rate-limit call in the code, not a word in a comment or `throttle()`, and a matcher that reaches pages
 - **Threshold aggregation**: Rules like ai-smells count occurrences across a file, report once at line 1 if threshold exceeded
@@ -348,4 +358,4 @@ bindings itself at its exact version, and pinning one separately reintroduces ve
 
 ### npm Package
 
-`files` field includes only `dist/**/*.js`, `dist/**/*.d.ts`, and `action.yml`. Source maps are built but excluded from the published tarball (~22 KB).
+`files` includes `dist/**/*.js`, `dist/**/*.d.ts`, `action.yml` and `THIRD-PARTY-NOTICES.md`. Source maps are built but excluded from the published tarball (about 1.1 MB, 5 MB unpacked).

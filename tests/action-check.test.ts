@@ -7,13 +7,14 @@ import { delimiter, join } from 'node:path'
 
 interface Inputs {
   exitCode: number
-  threshold: number
+  threshold: number | null
   failOnCritical: boolean
 }
 
 const require = createRequire(import.meta.url)
 const SCRIPT = join(__dirname, '..', 'scripts', 'action-check.cjs')
-const { failures, readInputs } = require(SCRIPT) as {
+const { failures, ignorePatterns, readInputs } = require(SCRIPT) as {
+  ignorePatterns: (input: string | undefined) => string[]
   failures: (result: unknown, inputs: Inputs) => string[]
   readInputs: (env: Record<string, string | undefined>) => Inputs
 }
@@ -22,6 +23,23 @@ const ACTION = readFileSync(join(__dirname, '..', 'action.yml'), 'utf8').replace
 function result(score: number, critical: number) {
   return { overallScore: score, summary: { critical, warning: 0, info: 0 } }
 }
+
+describe("the Action's inputs", () => {
+  it('keeps a comma inside braces, quotes and backslashes in a pattern', () => {
+    expect(ignorePatterns('**/*.{gen,spec}.js, src/it\'s.js ,, a\\b/**')).toEqual(['**/*.{gen,spec}.js', "src/it's.js", 'a\\b/**'])
+    expect(ignorePatterns('')).toEqual([])
+    expect(ignorePatterns(undefined)).toEqual([])
+    expect(ignorePatterns('dist/**\nbuild/**')).toEqual(['dist/**', 'build/**'])
+  })
+
+  it("fails on a threshold that isn't a number from 0 to 100, instead of taking it for 0", () => {
+    for (const typo of ['eighty', '80%', '-1', '101', '0x', 'NaN']) {
+      expect(failures(result(100, 0), readInputs({ SCAN_EXIT_CODE: '0', INPUT_THRESHOLD: typo })), typo)
+        .toEqual([expect.stringContaining('number from 0 to 100')])
+    }
+    expect(failures(result(100, 0), readInputs({ SCAN_EXIT_CODE: '0', INPUT_THRESHOLD: ' 80 ' }))).toEqual([])
+  })
+})
 
 describe('action check', () => {
   it('fails on critical findings with the default inputs', () => {
@@ -64,7 +82,7 @@ describe('action check', () => {
     const post = /- name: Post PR comment\n((?: {6}.*\n)+)/.exec(ACTION)?.[1] ?? ''
     expect(post).toContain('id: post-comment')
     expect(post).toContain('continue-on-error: true')
-    expect(ACTION).toContain("if: steps.post-comment.outcome == 'failure'")
+    expect(ACTION).toContain("steps.post-comment.outcome != 'success'")
     expect(ACTION).toContain('>> "$GITHUB_STEP_SUMMARY"')
     // "Check results" still runs last, with no condition of its own
     const check = /- name: Check results\n((?: {6}.*\n)+)/.exec(ACTION)?.[1] ?? ''
@@ -122,6 +140,11 @@ describe.skipIf(process.platform === 'win32')("the Action's scan step", () => {
     expect(args).toEqual(['-y', expect.stringMatching(/^prodlint@\d+\.\d+\.\d+$/), repo, '--json', '--ignore', 'tests/**', '--ignore', '*.gen.ts'])
     expect(output).toContain('exit-code=1')
     expect(output).toContain('critical=2')
+  })
+
+  it('hands over patterns with braces, quotes and no pattern at all', () => {
+    expect(runStep({ path: '.', ignore: "**/*.{gen,spec}.js, it's.js" }).args.slice(4)).toEqual(['--ignore', '**/*.{gen,spec}.js', '--ignore', "it's.js"])
+    expect(runStep({ path: '.' }).args.slice(3)).toEqual(['--json'])
   })
 
   it('finds a folder with a space in its name, and leaves a missing one for prodlint to report', () => {

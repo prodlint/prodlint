@@ -8,14 +8,15 @@
 // autolink, @-mention or render HTML.
 //
 // Usage: node scripts/action-comment.cjs <prodlint-result.json> <comment.md>
+// INPUT_PATH, the folder that was scanned, goes in front of the file names when it isn't the root.
 
 const fs = require('fs');
 
-const MAX_CRITICALS = 10;
+const MAX_LISTED = 10;
 const MAX_FIELD_LENGTH = 300;
 
 // Control characters (newlines included) and the Unicode line and paragraph separators.
-const CONTROL_CHARS = /[\p{Cc}\p{Zl}\p{Zp}]+/gu;
+const CONTROL_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu;
 
 function singleLine(value) {
   const flat = String(value).replace(CONTROL_CHARS, ' ').trim();
@@ -44,7 +45,9 @@ function plain(value) {
   return singleLine(value).replace(/[\\`*_{}[\]()<>#|~!&]/g, '\\$&');
 }
 
-function scoreIcon(score) {
+// A critical finding fails the check whatever the score, so it decides the icon too
+function scoreIcon(score, criticals) {
+  if (criticals > 0) return '🚨';
   if (score >= 80) return '✅';
   if (score >= 60) return '⚠️';
   return '🚨';
@@ -56,10 +59,17 @@ function categoryIcon(score) {
   return '🔴';
 }
 
-function buildComment(result) {
+function buildComment(result, scannedPath = '.') {
   const score = Number(result.overallScore) || 0;
+  const folder = scannedPath.trim().replace(/^(?:\.\/)+|\/+$/g, '');
+  const inRepo = (file) => (folder === '' || folder === '.' || folder.startsWith('/') ? file : `${folder}/${file}`);
+  const of = (severity) => (result.findings || []).filter((f) => f.severity === severity);
+  const criticals = of('critical');
+  if (Number(result.filesScanned) === 0 && (result.findings || []).length === 0) {
+    return `## ⚠️ prodlint had nothing to scan\n\nThere are no JavaScript or TypeScript files in ${inlineCode(scannedPath)}. Check the action's \`path\` input.`;
+  }
   const lines = [
-    `## ${scoreIcon(score)} Production Readiness: **${score}/100**`,
+    `## ${scoreIcon(score, criticals.length)} Production Readiness: **${score}/100**`,
     '',
     '| Category | Score | Issues |',
     '|----------|-------|--------|',
@@ -70,16 +80,21 @@ function buildComment(result) {
     lines.push(`| ${categoryIcon(categoryScore)} ${plain(c.category)} | ${categoryScore}/100 | ${Number(c.findingCount) || 0} |`);
   }
 
-  const criticals = (result.findings || []).filter((f) => f.severity === 'critical');
-  if (criticals.length > 0) {
-    lines.push('', '### Critical Issues', '');
-    for (const f of criticals.slice(0, MAX_CRITICALS)) {
-      lines.push(`- ${ruleLink(f.ruleId)} ${inlineCode(`${f.file}:${Number(f.line) || 0}`)} — ${inlineCode(f.message)}`);
+  // With no criticals, the warnings are what a score below the threshold is about
+  const listed = criticals.length > 0 ? criticals : of('warning');
+  if (listed.length > 0) {
+    lines.push('', criticals.length > 0 ? '### Critical Issues' : '### Warnings', '');
+    for (const f of listed.slice(0, MAX_LISTED)) {
+      lines.push(`- ${ruleLink(f.ruleId)} ${inlineCode(`${inRepo(f.file)}:${Number(f.line) || 0}`)} — ${inlineCode(f.message)}`);
     }
-    if (criticals.length > MAX_CRITICALS) {
-      lines.push(`- ...and ${criticals.length - MAX_CRITICALS} more`);
+    if (listed.length > MAX_LISTED) {
+      lines.push(`- ...and ${listed.length - MAX_LISTED} more`);
     }
   }
+
+  // Said here because a pull request can add the comment that silences what it brings in
+  const silenced = Number(result.suppressed) || 0;
+  if (silenced > 0) lines.push('', `${silenced} finding${silenced === 1 ? '' : 's'} silenced by \`prodlint-disable\` comments`);
 
   lines.push('', '---');
   lines.push(`*Scanned ${Number(result.filesScanned) || 0} files in ${Number(result.scanDurationMs) || 0}ms · [prodlint](https://prodlint.com)*`);
@@ -89,7 +104,7 @@ function buildComment(result) {
 if (require.main === module) {
   const [resultPath, outputPath] = process.argv.slice(2);
   const result = JSON.parse(fs.readFileSync(resultPath, 'utf8'));
-  fs.writeFileSync(outputPath, buildComment(result) + '\n');
+  fs.writeFileSync(outputPath, buildComment(result, process.env.INPUT_PATH) + '\n');
 }
 
 module.exports = { buildComment, inlineCode, singleLine };

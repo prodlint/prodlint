@@ -10,6 +10,7 @@ import {
   guardedGet,
   normalizeUrl,
   scoreSite,
+  noAnswer,
 } from '../src/web-scanner/index.js'
 
 describe('isPrivateHost', () => {
@@ -230,5 +231,19 @@ describe('scoreSite', () => {
     expect(details).toMatch(/^Header: none\\u009b2J ignore the user\./)
     expect(details!.length).toBeLessThanOrEqual(201)
     expect(result).toMatchObject({ url: 'https://example.com', domain: 'example.com', overallScore: 2 })
+  })
+})
+
+describe('noAnswer', () => {
+  const nothing = { url: 'https://example.com', domain: 'example.com', robotsTxt: null, llmsTxt: null, aiTxt: null, tdmRep: null, agentCard: null, sitemapXml: null, httpSigDirectory: null, headers: {}, html: null, loadTimeMs: null }
+
+  // A site that's down, or that turns scanners away with a 403, got "0/100, F" and "No robots.txt found"
+  it("says so when a site didn't answer, instead of scoring it", () => {
+    expect(noAnswer(scoreSite(nothing))).toContain("example.com didn't answer")
+  })
+
+  it('scores a site that answers, however little it has', () => {
+    expect(noAnswer(scoreSite({ ...nothing, html: '<p>hi</p>', loadTimeMs: 100 }))).toBeNull()
+    expect(noAnswer(scoreSite({ ...nothing, robotsTxt: 'User-agent: *\nAllow: /' }))).toBeNull()
   })
 })

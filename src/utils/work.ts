@@ -33,6 +33,11 @@ export function withLimit<T>(steps: number, run: () => T): T {
   }
 }
 
+/** After something was interrupted from outside, so that withLimit() never put its limit back */
+export function forgetLimit(): void {
+  left = Infinity
+}
+
 /** The steps counted so far */
 export const stepsUsed = (): number => used
 

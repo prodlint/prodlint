@@ -1,5 +1,5 @@
 name: 'Prodlint'
-description: 'Production readiness for vibe-coded apps — check your AI code before you ship'
+description: 'Checks AI-generated JavaScript and TypeScript for security and reliability problems on every pull request'
 branding:
   icon: 'shield'
   color: 'green'
@@ -50,6 +50,8 @@ runs:
       env:
         INPUT_PATH: ${{ inputs.path }}
         INPUT_IGNORE: ${{ inputs.ignore }}
+        # prodlint has no install scripts and no dependencies that could bring one
+        NPM_CONFIG_IGNORE_SCRIPTS: 'true'
       run: |
         # npx obeys the .npmrc, package.json and node_modules of the folder it runs in. In the
         # scanned repo, those let a pull request run its own code here and hand back a clean
@@ -60,28 +62,26 @@ runs:
         cd "$RUN_DIR"
 
         CMD_ARGS=("$TARGET" "--json")
-        if [ -n "$INPUT_IGNORE" ]; then
-          IFS=',' read -ra PATTERNS <<< "$INPUT_IGNORE"
-          for p in "${PATTERNS[@]}"; do
-            trimmed=$(echo "$p" | xargs)
-            CMD_ARGS+=("--ignore" "$trimmed")
-          done
-        fi
+        while IFS= read -r -d '' pattern; do
+          CMD_ARGS+=("--ignore" "$pattern")
+        done < <(node "$GITHUB_ACTION_PATH/scripts/action-check.cjs" ignore)
 
         # The exact release this action ships with (scripts/sync-versions.cjs bumps it), so
-        # pinning the action — @v1, a version tag or a commit SHA — also pins the scanner.
+        # pinning the action to a version tag or a commit SHA also pins the scanner.
         # It exits 1 when it finds criticals and 2 when the scan fails; "Check results" decides.
         EXIT_CODE=0
-        npx -y prodlint@0.11.1 "${CMD_ARGS[@]}" > "$RUNNER_TEMP/prodlint-result.json" || EXIT_CODE=$?
+        npx -y prodlint@0.12.0 "${CMD_ARGS[@]}" > "$RUNNER_TEMP/prodlint-result.json" || EXIT_CODE=$?
         echo "exit-code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
         node "$GITHUB_ACTION_PATH/scripts/action-check.cjs" outputs "$RUNNER_TEMP/prodlint-result.json" >> "$GITHUB_OUTPUT"
 
     # Built by a script file rather than inline `node -e`: the comment carries file paths
     # and messages from the scanned repo, and the script's escaping is unit-tested.
-    - name: Generate comment body
-      if: inputs.comment == 'true' && github.event_name == 'pull_request' && steps.scan.outputs.scanned == 'true'
+    - name: Generate the report
+      if: steps.scan.outputs.scanned == 'true'
       id: comment
       shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
       run: node "$GITHUB_ACTION_PATH/scripts/action-comment.cjs" "$RUNNER_TEMP/prodlint-result.json" "$RUNNER_TEMP/prodlint-comment.md"
 
     # The comment is a courtesy. A token that can't write to pull requests (a workflow without
@@ -93,14 +93,22 @@ runs:
       continue-on-error: true
       uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
       with:
-        header: prodlint
+        # One comment for each path that's scanned, so that two uses in a monorepo don't
+        # overwrite each other's
+        header: ${{ inputs.path == '.' && 'prodlint' || format('prodlint {0}', inputs.path) }}
         path: ${{ runner.temp }}/prodlint-comment.md
 
-    - name: Put the report in the job summary when it couldn't be posted
-      if: steps.post-comment.outcome == 'failure'
+    # Also on a push, or with comment: false. Without it, a failed check gave a count and
+    # nothing about which file or rule.
+    - name: Put the report in the job summary when it isn't in a comment
+      if: steps.scan.outputs.scanned == 'true' && steps.post-comment.outcome != 'success'
       shell: bash
+      env:
+        COMMENT_OUTCOME: ${{ steps.post-comment.outcome }}
       run: |
-        echo "::warning title=prodlint::Couldn't post the pull request comment, so the report is in the job summary. Posting needs 'pull-requests: write' in the workflow's permissions, and a pull request from a fork never has it."
+        if [ "$COMMENT_OUTCOME" = failure ]; then
+          echo "::warning title=prodlint::Couldn't post the pull request comment, so the report is in the job summary. Posting needs 'pull-requests: write' in the workflow's permissions, and a pull request from a fork never has it."
+        fi
         cat "$RUNNER_TEMP/prodlint-comment.md" >> "$GITHUB_STEP_SUMMARY"
 
     # Fails on critical findings (unless fail-on-critical is false), on a score below

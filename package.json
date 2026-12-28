@@ -1,7 +1,7 @@
 {
   "name": "prodlint",
-  "version": "0.11.1",
-  "description": "Production readiness for vibe-coded apps — know your AI code is ready to ship",
+  "version": "0.12.0",
+  "description": "Checks AI-generated JavaScript and TypeScript for security, reliability and performance problems before you ship",
   "license": "MIT",
   "author": "prodlint contributors",
   "type": "module",
@@ -22,8 +22,8 @@
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "import": "./dist/index.js",
-      "types": "./dist/index.d.ts"
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
     },
     "./mcp": {
       "import": "./dist/mcp.js"
@@ -32,10 +32,11 @@
   "files": [
     "dist/**/*.js",
     "dist/**/*.d.ts",
-    "action.yml"
+    "action.yml",
+    "THIRD-PARTY-NOTICES.md"
   ],
   "scripts": {
-    "build": "tsup",
+    "build": "tsup && node scripts/notices.cjs",
     "dev": "tsup --watch",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -47,19 +48,17 @@
     "version": "node scripts/sync-versions.cjs",
     "prepublishOnly": "npm run build"
   },
-  "dependencies": {
+  "devDependencies": {
     "@babel/parser": "^7.29.7",
     "@babel/types": "^7.29.7",
     "@modelcontextprotocol/sdk": "^1.30.0",
+    "@types/node": "^26.1.2",
     "fast-glob": "^3.3.3",
     "picocolors": "^1.1.1",
-    "zod": "^4.4.3"
-  },
-  "devDependencies": {
-    "@types/node": "^26.1.2",
     "tsup": "^8.4.0",
     "typescript": "^5.9.3",
-    "vitest": "^5.0.5"
+    "vitest": "^5.0.5",
+    "zod": "^4.4.3"
   },
   "overrides": {
     "esbuild": "^0.28.1"
