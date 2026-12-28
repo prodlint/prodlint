@@ -3,12 +3,43 @@ import { envExposureRule } from '../../src/rules/env-exposure.js'
 import { makeFile, makeProject } from '../helpers.js'
 
 describe('env-exposure rule', () => {
-  it('flags .env not in .gitignore', () => {
-    const file = makeFile(`node_modules/\ndist/`, { relativePath: '.gitignore' })
-    const project = makeProject({ envInGitignore: false })
-    const findings = envExposureRule.check(file, project)
+  const gitignore = (content: string, allFiles: string[]) =>
+    envExposureRule.check(makeFile(content, { relativePath: '.gitignore' }), makeProject({ allFiles, gitignoreContent: content }))
+
+  it("flags a .env file that .gitignore doesn't cover", () => {
+    const findings = gitignore('node_modules/\ndist/', ['.env', 'src/a.ts'])
     expect(findings).toHaveLength(1)
-    expect(findings[0].message).toContain('.env')
+    expect(findings[0]).toMatchObject({ severity: 'critical', message: expect.stringContaining('.env is not covered') })
+    expect(gitignore('.env\n!.env', ['.env'])).toHaveLength(1)
+    expect(gitignore('#.env\n.envrc\n.env.example', ['.env'])).toHaveLength(1)
+    expect(gitignore('.env', ['.env', '.env.local'])[0].message).toContain('.env.local')
+  })
+
+  // create-vite and create-expo-app have no line for .env, and no .env: a brand new app failed CI
+  it('says nothing about a project with no .env file', () => {
+    expect(gitignore('node_modules\ndist\n*.local', ['src/main.tsx', '.env.example', '.env.production'])).toEqual([])
+  })
+
+  it.each(['.env', '.env*', '*.env', '/.env', '**/.env', '.env.*\n.env', '.e?v', '.env*.local\n.env'])('reads %j as covering .env', (content) => {
+    expect(gitignore(content, ['.env'])).toEqual([])
+  })
+
+  it("reads Vite's and Next.js's lines as covering .env.local", () => {
+    for (const content of ['*.local', '.env*', '.env*.local', '.env.local']) expect(gitignore(content, ['.env.local']), content).toEqual([])
+  })
+
+  it('flags a .env in a repository with no .gitignore at all', () => {
+    const env = (project: object) => envExposureRule.check(makeFile('KEY=1', { relativePath: '.env' }), makeProject({ gitignoreContent: null, ...project }))
+    expect(env({ isGitRoot: true })).toEqual([expect.objectContaining({ severity: 'critical', file: '.env' })])
+    // A folder of a repository, whose .gitignore is further up and isn't read
+    expect(env({ isGitRoot: false })).toEqual([])
+    expect(env({ isGitRoot: true, gitignoreContent: '.env' })).toEqual([])
+  })
+
+  it('takes a pattern made to be slow in its stride', () => {
+    const start = performance.now()
+    gitignore(`${'*a'.repeat(5000)}\n`.repeat(200), ['.env'])
+    expect(performance.now() - start).toBeLessThan(1000)
   })
 
   it('passes when .env is in .gitignore', () => {

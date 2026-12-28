@@ -5,7 +5,7 @@ import type { Modules } from './modules.js'
 import { calledName, pathOf, readValues } from './values.js'
 import { work } from './work.js'
 import type { Values } from './values.js'
-import type { FileContext } from '../types.js'
+import type { FileContext, ProjectContext } from '../types.js'
 
 // Whether code asks who's calling, for the rules that read a route's handler.
 
@@ -13,7 +13,10 @@ import type { FileContext } from '../types.js'
 export const AUTH_PATTERNS = [
   /getServerSession\s*\(/,
   /getSession\s*\(/,
-  /\.auth\.getUser\s*\(/,
+  /\.auth\.get(?:User|Claims)\s*\(/,
+  /\bauth\.protect\s*\(/,
+  /\.getUser\(\s*\{\s*or:/,
+  /\bverifySignature(?:AppRouter|Edge)?\s*\(/,
   /auth\(\)/,
   /authenticate\s*\(/,
   /isAuthenticated/,
@@ -51,7 +54,7 @@ export const surer = (a: Answer, b: Answer): Answer => (ANSWERS[a] >= ANSWERS[b]
 // there: getSession(chatId), sequelize.authenticate(), admin.auth().deleteUser(id), a getToken() of the
 // server's own. Those are read by what they're handed
 const FOLLOWED_PATTERNS = [
-  /getServerSession\s*\(/, /\.auth\.getUser\s*\(/, /\breq(?:uest)?\.isAuthenticated\b/, /requireAuth/, /withAuth/,
+  /getServerSession\s*\(/, /\.auth\.get(?:User|Claims)\s*\(/, /\bauth\.protect\s*\(/, /\breq(?:uest)?\.isAuthenticated\b/, /requireAuth/, /withAuth/,
   /\bverify(?:Id|Access|Auth|Session)?(?:Token|Cookie|Jwt|JWT)\s*\(/, /jwt\.verify\s*\(/, /\bjwtVerify\s*\(/,
   ...AUTH_PATTERNS.filter(p => p.source.includes('authorization')),
 ]
@@ -93,6 +96,55 @@ const WHO = /^(?:user|session|viewer|account|currentUser|auth|identity|principal
 const LOOKS_UP_WHO = /auth|session|user|viewer|who|current|login|account|identity|^me$|^getMe$/i
 // How many functions deep, each calling the next, a check is followed
 const MAX_CALLS = 40
+
+// Looks a session up and turns no one away. Unlike requireAuth(), auth.protect() or verifyToken()
+const LOOKS_UP = /^(?:auth|getServerSession|getSession|getAuth|getUser|getClaims|getToken)$/
+// Reads what a token says without checking who signed it, so anyone can write { "role": "admin" }
+const DECODES = /\b(?:jwt|jsonwebtoken|jose)\s*\.\s*decode(?:Jwt)?\s*\(|\b(?:jwtDecode|jwt_decode|decodeJwt)\s*\(/
+const VERIFIES = /verif|timingSafeEqual/i
+
+/**
+ * What mentions who's calling and does nothing about it: a session that's looked up and never used
+ * again (const session = await auth()), and what's only logged.
+ */
+function idleMentions(code: Node, text: string): Node[] {
+  const start = code.start ?? 0
+  const idle: Node[] = []
+  const kept: { node: Node; names: string[] }[] = []
+  subtreeContains(code, node => {
+    if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression' && node.callee.object.type === 'Identifier' && node.callee.object.name === 'console') idle.push(node)
+    if (node.type !== 'VariableDeclarator' || !node.init) return false
+    const value = unwrapExpression(node.init)
+    if (value.type !== 'CallExpression' || !LOOKS_UP.test(calledName(value)) || value.arguments.some(a => a.type === 'ObjectExpression' && propertyNames(a).includes('or'))) return false
+    const names: string[] = []
+    subtreeContains(node.id, n => { if (n.type === 'Identifier') names.push(n.name); return false })
+    kept.push({ node, names })
+    return false
+  })
+  if (kept.length > 0) {
+    // Once each for the handler, however many sessions it looks up
+    const uses = new Map<string, number>()
+    for (const [word] of text.matchAll(/[\w$]+/g)) uses.set(word, (uses.get(word) ?? 0) + 1)
+    for (const { node, names } of kept) {
+      const own = new Map<string, number>()
+      for (const [word] of text.slice(node.start! - start, node.end! - start).matchAll(/[\w$]+/g)) own.set(word, (own.get(word) ?? 0) + 1)
+      if (names.every(name => uses.get(name) === own.get(name))) idle.push(node)
+    }
+  }
+  return idle
+}
+
+/**
+ * The first half of a check to paste, for the library that the project has. Clerk's auth() always
+ * returns an object, so there `if (!session)` would stop nobody and silence the finding.
+ */
+export function sessionCheck(project: ProjectContext): string {
+  const uses = (name: string) => project.declaredDependencies.has(name)
+  if (uses('@clerk/nextjs')) return 'const { userId } = await auth(); if (!userId)'
+  if (uses('@supabase/ssr')) return 'const { data } = await supabase.auth.getClaims(); if (!data?.claims)'
+  if (uses('better-auth')) return 'const session = await auth.api.getSession({ headers: await headers() }); if (!session)'
+  return 'const session = await auth(); if (!session)'
+}
 
 /** What an argument is: the request itself, its headers or cookies, what was sent in it, or something else */
 function kindOfArgument(argument: Node, values: Values): 'caller' | 'payload' | 'other' {
@@ -219,7 +271,14 @@ function usesCaller(node: Node, parent: Node | null, values: Values): boolean {
 }
 
 /** Reads code for whether it asks who's calling. `depth` is how many functions it was followed through */
-export type Asks = (code: Node, depth?: number) => Answer
+export interface Asks {
+  (code: Node, depth?: number): Answer
+  /**
+   * Whether a function it calls checks who's calling, read in the code the project has of it. Not by
+   * its name: ensureUser(authorId) makes one, and a requireUser() out of sight may do anything.
+   */
+  throughHelper(code: Node): boolean
+}
 
 /** Patterns a rule knows besides AUTH_PATTERNS. `followed`: in the functions a handler calls, too */
 export interface MorePatterns {
@@ -255,7 +314,7 @@ function callerChecks(file: FileContext, program: Program, more: MorePatterns, m
   const byItself = new Map<Node, Answer>()
   const called = new Map<Node, Answer>()
 
-  const asks: Asks = (code, depth = 0) => {
+  const asks = ((code, depth = 0) => {
     const known = depth === 0 ? byItself : called
     const before = known.get(code)
     if (before !== undefined) return before
@@ -269,7 +328,7 @@ function callerChecks(file: FileContext, program: Program, more: MorePatterns, m
       known.delete(code) // It isn't known, and the next to ask has to find out
       throw error
     }
-  }
+  }) as Asks
 
   /** The function a call runs, where the project has it: in this file, or in another */
   const calledCode = (callee: Node): { node: Node; file?: FileContext } | undefined => {
@@ -302,7 +361,18 @@ function callerChecks(file: FileContext, program: Program, more: MorePatterns, m
     source ??= blankNodes(file.content, file.ast?.comments ?? [])
     const text = source.slice(code.start ?? 0, code.end ?? 0)
     work(text.length / 20)
-    if ((depth === 0 ? patterns : followed).some(p => p.test(text))) return 'yes'
+    const about = depth === 0 ? patterns : followed
+    let skipped: Set<Node> | undefined
+    if (about.some(p => p.test(text))) {
+      const idle = idleMentions(code, text)
+      const start = code.start ?? 0
+      const rest = idle.length === 0 ? text : blankNodes(text, idle.map(n => ({ start: n.start! - start, end: n.end! - start })))
+      // The header it came in proves nothing about a token that's only decoded
+      const trusting = DECODES.test(rest) && !VERIFIES.test(rest)
+      if (about.some(p => p.test(rest) && !(trusting && p.source.includes('authorization')))) return 'yes'
+      if (trusting) return 'maybe'
+      skipped = new Set(idle)
+    }
     const values = readValues(program)
     let best: Answer = 'no'
     // It answers 401 somewhere, and looks at who's calling somewhere: in whatever order, an else or a
@@ -368,8 +438,13 @@ function callerChecks(file: FileContext, program: Program, more: MorePatterns, m
       refuses ||= says401(node, parent)
       if (best === 'no' && readsSecret(node) && !isInBody(node)) best = 'maybe'
       return best === 'yes'
-    })
+    }, skipped)
     return refuses && looks ? surer(best, 'likely') : best
+  }
+  asks.throughHelper = code => {
+    source ??= blankNodes(file.content, file.ast?.comments ?? [])
+    const idle = new Set(idleMentions(code, source.slice(code.start ?? 0, code.end ?? 0)))
+    return subtreeContains(code, node => node.type === 'CallExpression' && askCalled(node.callee, 0) === 'yes', idle)
   }
   return asks
 }

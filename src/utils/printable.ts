@@ -3,14 +3,20 @@
 // takes for a command (`::error::`) and an AI agent for a heading, and one with an escape code can
 // restyle or clear the terminal.
 
-// Control characters (C0, DEL, C1), line separators, and the marks that reorder text
-const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g
+// Control characters, line separators, and what has no shape of its own: marks that reorder text, zero
+// width characters, and the "tags" that spell out text only a model can read
+const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu
 
 const SHORT: Record<string, string> = { '\n': '\\n', '\r': '\\r', '\t': '\\t' }
 
 /** One line of plain text: what can't be printed is written out, like \n or \u001b */
 export function printable(text: string): string {
-  return text.replace(UNPRINTABLE, c => SHORT[c] ?? `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+  return text.replace(UNPRINTABLE, c => {
+    const code = c.codePointAt(0)!.toString(16).padStart(4, '0')
+    return SHORT[c] ?? (code.length > 4 ? `\\u{${code}}` : `\\u${code}`)
+  })
+    // An older spelling of the same commands, which a runner may take anywhere in a line
+    .replace(/##\[/g, '# #[')
 }
 
 /** A path that may start a line. `::error::x.ts` gets a ./, so it doesn't read as a command */

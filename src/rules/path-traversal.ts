@@ -125,7 +125,7 @@ export const pathTraversalRule: Rule = {
                   : `File ${action} with user-controlled path — allows ${action === 'send' ? 'sending' : action + 'ing'} arbitrary files`,
                 severity,
                 category: 'security',
-                fix: 'Validate the resolved path starts with an expected base directory: path.resolve(base, input).startsWith(path.resolve(base))',
+                fix: "Resolve the path and check that it's still inside the folder, separator included: path.resolve(base, input).startsWith(path.resolve(base) + path.sep)",
               })
               return
             }
@@ -139,7 +139,7 @@ export const pathTraversalRule: Rule = {
                 message: `File operation with potentially user-controlled path — validate before use`,
                 severity: 'warning',
                 category: 'security',
-                fix: 'Validate the resolved path starts with an expected base directory: path.resolve(base, input).startsWith(path.resolve(base))',
+                fix: "Resolve the path and check that it's still inside the folder, separator included: path.resolve(base, input).startsWith(path.resolve(base) + path.sep)",
               })
               return
             }
@@ -171,7 +171,7 @@ export const pathTraversalRule: Rule = {
             message: msg,
             severity: severity as 'critical' | 'warning',
             category: 'security',
-            fix: 'Validate the resolved path starts with an expected base directory: path.resolve(base, input).startsWith(path.resolve(base))',
+            fix: "Resolve the path and check that it's still inside the folder, separator included: path.resolve(base, input).startsWith(path.resolve(base) + path.sep)",
           })
           break
         }

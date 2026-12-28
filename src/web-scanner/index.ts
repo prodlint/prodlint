@@ -100,7 +100,7 @@ export const guardedLookup: LookupFunction = (hostname, options, callback) => {
   });
 };
 
-const USER_AGENT = "Prodlint-WebScanner/1.0";
+const USER_AGENT = "Prodlint-WebScanner/1.0 (+https://prodlint.com/score)";
 const MAX_REDIRECTS = 5;
 // More than any robots.txt, llms.txt or homepage the checks need to see; the rest is dropped.
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
@@ -225,6 +225,17 @@ export async function runWebScan(targetUrl: string): Promise<WebScanResult> {
   ]);
 
   return scoreSite({ url: targetUrl, domain, robotsTxt, llmsTxt, aiTxt, tdmRep, agentCard, sitemapXml, httpSigDirectory, ...page });
+}
+
+/**
+ * Why there's no score to give, or null when there is one. A site that answers earns points for
+ * its load time at least, so none at all means that it's down, doesn't exist or turns scanners
+ * away. Calling that 0 out of 100 would say things about the site that nobody saw.
+ */
+export function noAnswer(result: WebScanResult): string | null {
+  return result.checks.every((c) => c.points === 0)
+    ? `${result.domain} didn't answer, or turned the scanner away, so there's nothing to score.`
+    : null;
 }
 
 // Room for any real header value; the rest of one is noise, or a message to whoever reads it

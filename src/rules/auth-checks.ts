@@ -1,7 +1,7 @@
 import type { Rule, Finding, FileContext, ProjectContext, Severity } from '../types.js'
 import type { Node, Program } from '@babel/types'
 import { blankNodes, subtreeContains, unwrapExpression } from '../utils/ast.js'
-import { AUTH_PATTERNS, asksOf, isAuthHelper, surer } from '../utils/auth-calls.js'
+import { AUTH_PATTERNS, asksOf, sessionCheck, isAuthHelper, surer } from '../utils/auth-calls.js'
 import type { Answer, Asks } from '../utils/auth-calls.js'
 import type { Modules } from '../utils/modules.js'
 import { calledName, readValues } from '../utils/values.js'
@@ -314,7 +314,7 @@ const EXPORT_DESTRUCTURED = /^\s*export\s+(?:const|let|var)\s*\{([^}]*)\}\s*=/
 const EXPORT_DEFAULT = /^\s*export\s+default\s+(.*)$/
 const EXPORT_ALL = /^\s*export\s*\*\s*from\b/
 const EXPORT_LIST = /\bexport\s*\{([^}]*)\}(\s*from\b)?/g
-const IMPORT = /\bimport\s+(?!type\b)([\w$*{}\s,]+?)\s+from\s*['"]([^'"]+)['"]/g
+const IMPORT = /\bimport\s{1,50}(?!type\b)([\w$*{}][\w$*{}\s,]{0,2000}?)\sfrom\s{0,50}['"]([^'"]+)['"]/g
 const INLINE_FUNCTION = /^(?:async\b|function\b|\([^)]*\)\s*(?::[^=]+)?=>|[\w$]+\s*=>)/
 const CALL = /^([A-Za-z_$][\w$]*)(?:\s*\.\s*([A-Za-z_$][\w$]*))*\s*(?:<[^>()]*>)?\s*\(/
 const IDENTIFIER = /^([A-Za-z_$][\w$]*)\s*(?:[,);\n]|$)/
@@ -556,7 +556,7 @@ export const authChecksRule: Rule = {
       message,
       severity,
       category: 'security',
-      fix: "Add authentication check: const session = await auth(); if (!session) return new Response('Unauthorized', { status: 401 })",
+      fix: `Add authentication check: ${sessionCheck(project)} return new Response('Unauthorized', { status: 401 })`,
     }]
   },
 }

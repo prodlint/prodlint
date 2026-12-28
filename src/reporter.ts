@@ -46,6 +46,10 @@ function count(n: number, word: string): string {
 
 const SEVERITY_ORDER = { critical: 0, warning: 1, info: 2 } as const
 
+/** A folder with none of the files that prodlint reads. Its score of 100 is of nothing at all. */
+const nothingScanned = (result: ScanResult) => result.filesScanned === 0 && result.findings.length === 0
+const NOTHING_SCANNED = "No JavaScript or TypeScript files here, so there's nothing to score."
+
 export function reportPretty(result: ScanResult, opts: ReportOptions = {}): string {
   const lines: string[] = []
   const { critical, warning, info } = result.summary
@@ -60,6 +64,7 @@ export function reportPretty(result: ScanResult, opts: ReportOptions = {}): stri
   if (info > 0) headerParts.push(`${info} info`)
   lines.push(pc.dim(`  ${headerParts.join(' · ')}`))
   lines.push('')
+  if (nothingScanned(result)) return [...lines, pc.yellow(`  ${NOTHING_SCANNED}`), pc.dim('  Run prodlint in the folder of your project, or give it the path.'), ''].join('\n')
 
   // Findings grouped by file
   if (result.findings.length > 0) {
@@ -109,10 +114,11 @@ export function reportPretty(result: ScanResult, opts: ReportOptions = {}): stri
   if (hidden > 0) {
     lines.push(pc.dim(`  ${count(hidden, 'finding')} not shown (--min-severity, --profile or --baseline); the scores count them`))
   }
+  if (result.suppressed) lines.push(pc.dim(`  ${count(result.suppressed, 'finding')} silenced by prodlint-disable comments; the scores don't count them`))
   lines.push('')
 
-  // Badge (skip in quiet mode)
-  if (!opts.quiet) {
+  // Badge (skip in quiet mode, and with criticals: a bright green one would hide them)
+  if (!opts.quiet && critical === 0) {
     const badgeColor = result.overallScore >= 80 ? 'brightgreen' : result.overallScore >= 60 ? 'yellow' : 'red'
     const badgeUrl = `https://img.shields.io/badge/prodlint-${result.overallScore}%2F100-${badgeColor}`
     lines.push(pc.dim('  Add to your README:'))
@@ -130,6 +136,7 @@ export function reportJson(result: ScanResult): string {
 export function reportSummary(result: ScanResult, opts: ReportOptions = {}): string {
   const lines: string[] = []
   const { critical, warning, info } = result.summary
+  if (nothingScanned(result)) return `\n  ${pc.yellow(NOTHING_SCANNED)}\n`
   const hasCritical = critical > 0
 
   const verdict = hasCritical ? pc.red(pc.bold('FAIL')) : pc.green(pc.bold('PASS'))

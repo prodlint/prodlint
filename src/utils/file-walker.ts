@@ -1,6 +1,7 @@
 import fg from 'fast-glob'
-import { resolve, extname, basename } from 'node:path'
-import { buildCommentMap, blankOut } from './patterns.js'
+import { existsSync } from 'node:fs'
+import { resolve, extname, basename, join } from 'node:path'
+import { buildCommentMap, commentMapOf, blankOut } from './patterns.js'
 import { readTsconfigs } from './tsconfig.js'
 import { readBundlerAliases } from './bundler-aliases.js'
 import { parseFile } from './ast.js'
@@ -33,10 +34,15 @@ const DEFAULT_IGNORES = [
   '**/bun.lockb',
   '**/*.map',
   '**/*.d.ts',
+  '**/*.d.mts',
+  '**/*.d.cts',
+  // Yarn itself, and the file it writes in place of node_modules
+  '**/.yarn/**',
+  '**/.pnp.*',
 ]
 
 const SCAN_EXTENSIONS = [
-  'ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs',
+  'ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'mts', 'cts',
   'json', 'sql',
 ]
 
@@ -93,8 +99,10 @@ export async function readFileContext(
     const absolutePath = resolve(root, relativePath)
     // Skips a file over 1MB, and one that a link puts outside the project
     const content = await readProjectFile(root, relativePath)
-    const lines = content.split(/\r?\n|\r/)
-    const rawExt = extname(relativePath).slice(1) // remove leading dot
+    // Every line end JavaScript knows, or the tree's line numbers drift from these after a U+2028
+    const lines = content.split(/\r\n|[\n\r\u2028\u2029]/)
+    // .mts and .cts are TypeScript by another name, and no rule has to know them
+    const rawExt = extname(relativePath).slice(1).replace(/^[mc]ts$/, 'ts')
     // Dotenv files (.env, .env.local, ...) have no real extension: extname() gives '' or 'local'
     const ext = /^\.env(?:\.|$)/.test(basename(relativePath)) && !SCAN_EXTENSIONS.includes(rawExt) ? 'env' : rawExt
 
@@ -114,7 +122,7 @@ export async function readFileContext(
       content,
       lines,
       ext,
-      commentMap: buildCommentMap(lines),
+      commentMap: ast?.comments ? commentMapOf(lines, ast.comments) : buildCommentMap(lines),
       ast,
     }
   } catch {
@@ -174,7 +182,11 @@ export async function buildProjectContext(
     } catch {
       continue // File doesn't exist
     }
-    if (MIDDLEWARE_AUTH_PATTERNS.some(p => p.test(content))) {
+    // Clerk's protects no route until it's told to: https://clerk.com/docs/reference/nextjs/clerk-middleware
+    const code = blankOut(content, true)
+    const attachesOnly = /\bclerkMiddleware\s*\(/.test(code) && !/\bprotect\b|\bredirectToSign(?:In|Up)\b|\b(?:user|session)Id\b|\bisAuthenticated\b/.test(code)
+    // Without its comments: // TODO: add auth here, e.g. a jwt
+    if (!attachesOnly && MIDDLEWARE_AUTH_PATTERNS.some(p => p.test(blankOut(content, false)))) {
       // Its matcher may keep it off /api, or on /api alone; with two auth files, both must agree
       authMiddlewareExcludesApi = (!hasAuthMiddleware || authMiddlewareExcludesApi) && matcherExcludesApi(content, name)
       authMiddlewareExcludesPages = (!hasAuthMiddleware || authMiddlewareExcludesPages) && matcherExcludesPages(content, name)
@@ -223,6 +235,7 @@ export async function buildProjectContext(
     packageScopes,
     gitignoreContent,
     envInGitignore,
+    isGitRoot: existsSync(join(root, '.git')),
     allFiles: files,
   }
 }

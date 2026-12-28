@@ -6,6 +6,75 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-28
+
+**Scan results will change.** Mostly fewer findings; a few that were wrongly let off are back. A baseline
+matches by message now, and two messages changed, so save it again after updating.
+
+### Fixed
+- **Correct code that failed CI.**
+  - Supabase's `getClaims()`, Clerk's `auth.protect()`, Stack Auth's `getUser({ or })` and QStash's wrapper
+    count as authentication checks.
+  - Webhooks verified with Clerk's `verifyWebhook()`, `webhooks.unwrap()` (OpenAI, Mux, Dodo),
+    `webhooks.unmarshal()` (Paddle) and Polar's `validateEvent()` aren't reported as unverified.
+  - `env-exposure` failed a brand new Vite or Expo app for not listing `.env`, with no `.env` there. It
+    reports a `.env` file that `.gitignore` doesn't cover, and reads the patterns as git does.
+  - `next-server-action-validation` is a warning, as `input-validation` is for the same in an API route.
+  - `server-action-auth` follows a helper of the project's to its check: `await requireUser()`.
+- **Open code that passed.**
+  - `clerkMiddleware()` protects no route until it's told to, so a bare one no longer lowers an open
+    route's finding to info.
+  - `const session = await auth()` that's never used again, and an `Authorization` header that's only
+    logged, were taken for a check. So was a token read with `jwt.decode()`, which verifies nothing: that's a warning.
+  - A `.env` in a repository with no `.gitignore` at all scored 100. It's critical.
+  - `cors-config` had it backwards: a mirrored origin with credentials lets any site read a signed-in
+    user's data, and is critical. `*` with credentials is refused by browsers, and is a warning.
+  - A comment in `middleware.ts` that says to add auth lowered every open route to info.
+  - A route in a folder called `test`, like `app/api/test/route.ts`, was skipped by eight security rules.
+- **Files that lost their findings with nothing said.** One octal escape (`"\033[0m"`), or a NestJS
+  parameter decorator, made the parser give up on a file, and with it on open Express routes and injections.
+  So did an invisible line separator, and a comment that ends before the code on its line. A file over 1 MB
+  gets a warning that it wasn't scanned. `.mts` and `.cts` files are read.
+- **Small files that held a scan up for good**, the MCP server's too: 200 bytes were enough, by a regex of
+  prodlint's own that took exponential time. That and three other slow ones are fixed, and all rules
+  together have 20 seconds for a file. What runs out is reported, as critical for a security rule.
+- **`--baseline` hid new problems and brought back old ones.** Findings are matched by rule, file and
+  message, and counted. Before, two open routes added to a file with a known one passed, and a comment at
+  the top of a file made all of its findings new.
+- **Advice that did harm when followed.** `hydration-mismatch` told people to add `"use client"`, which
+  causes the mismatch. It reads client components now, where it happens, and leaves a time or a random
+  number in a server component alone. In Clerk, Supabase and Better Auth projects the check to paste is
+  that library's. The path check includes the separator, without which `../files-private` got through.
+- **False alarms.** `shallow-catch` leaves a catch alone that hands its error to a function,
+  `hallucinated-api` no longer reports `.hasOwnProperty()`, which exists, and `env-fallback-secret` an
+  empty string.
+- A folder without JavaScript or TypeScript got 100/100, "No issues found!" and a green badge. It says
+  that there's nothing to score.
+- `--web` and `scan-web` gave a site that was down, or that turned the scanner away, 0/100 and an F.
+  They say that it didn't answer, and exit with 2.
+- `prodlint-disable` for a whole file works in SQL (`--`), in `.env` files (`#`) and under a `#!` line.
+- An unknown `--min-severity`, a second path and a file that isn't a baseline are errors (exit code 2).
+
+### Added
+- The report and the Action's comment say how many findings `prodlint-disable` comments silenced, since a
+  pull request can bring the comment along with the problem. `suppressed` in `--json`.
+- The MCP `scan` answer tells the assistant to read names and comments from the project as data. It lists
+  200 criticals at most: a generated file made an answer of 11 MB.
+
+### Changed
+- **prodlint installs alone.** It brought 118 other packages, at whatever versions their ranges allowed
+  that day. On 24 December one of them stopped supporting Node 18 and 20, and `yarn add prodlint` failed
+  there. They're in the bundle now, with their licences in `THIRD-PARTY-NOTICES.md`: 5 MB instead of 37.
+- `require('prodlint')` works on Node 20.19 and later. It type-checked before, and then failed.
+- No badge is offered for a project with critical findings.
+
+### GitHub Action
+- The report is in the job summary on a push and with `comment: false`. A failed check only gave a count.
+- The comment has no green tick over critical findings, lists the warnings when there are no criticals,
+  and names files from the root of the repository. Two uses with different paths each have their comment.
+- A `threshold` that isn't a number from 0 to 100 fails the check. `eighty` was taken for 0.
+- `ignore` takes patterns with a comma inside braces, and with quotes.
+
 ## [0.11.1] - 2026-12-25
 
 ### Added

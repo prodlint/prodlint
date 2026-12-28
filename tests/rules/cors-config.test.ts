@@ -56,15 +56,25 @@ describe('cors-config rule', () => {
     expect(findings).toHaveLength(0)
   })
 
-  it('escalates to critical when origin: "*" with credentials: true', () => {
+  // Tried in Chrome: with "*" and credentials it refuses to send the request's answer to the page. With
+  // a mirrored origin and credentials, another site reads it with the visitor's cookies
+  it('warns about "*" with credentials: true, which browsers refuse', () => {
     const file = makeFile(`const config = {
   origin: "*",
   credentials: true,
 }`)
     const findings = corsConfigRule.check(file, project)
     expect(findings).toHaveLength(1)
-    expect(findings[0].severity).toBe('critical')
+    expect(findings[0].severity).toBe('warning')
     expect(findings[0].message).toContain('credentials')
+  })
+
+  it.each(['cors({ origin: true, credentials: true })', 'cors({\n  credentials: true,\n  origin: true,\n})'])('is critical when any origin is mirrored with credentials: %j', (code) => {
+    const findings = corsConfigRule.check(makeFile(`app.use(${code})`), project)
+    expect(findings).toHaveLength(1)
+    expect(findings[0].severity).toBe('critical')
+    expect(findings[0].message).toContain('any site')
+    expect(corsConfigRule.check(makeFile('app.use(cors({ origin: true }))'), project)[0].severity).toBe('warning')
   })
 
   it('stays warning when origin: "*" without credentials', () => {
@@ -89,7 +99,7 @@ res.setHeader("Access-Control-Allow-Credentials", "true")
 const credentials = true`)
     const findings = corsConfigRule.check(file, project)
     expect(findings).toHaveLength(1)
-    expect(findings[0].severity).toBe('critical')
+    expect(findings[0].message).toContain('credentials')
   })
 
   it('includes fix hints on all findings', () => {

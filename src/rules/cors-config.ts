@@ -3,7 +3,7 @@ import { isCommentLine } from '../utils/patterns.js'
 
 function hasCredentialsNearby(lines: string[], startLine: number, commentMap: boolean[]): boolean {
   const end = Math.min(lines.length, startLine + 8)
-  for (let j = startLine; j < end; j++) {
+  for (let j = Math.max(0, startLine - 4); j < end; j++) {
     if (commentMap[j]) continue
     if (/credentials\s*:\s*true/.test(lines[j])) return true
     if (/Access-Control-Allow-Credentials['"]\s*[,:]\s*['"]true['"]/.test(lines[j])) return true
@@ -35,12 +35,12 @@ export const corsConfigRule: Rule = {
           line: i + 1,
           column: line.indexOf('Access-Control') + 1,
           message: withCreds
-            ? 'CORS wildcard with credentials allows any site to make authenticated requests'
+            ? "CORS wildcard with credentials: browsers refuse the two together, so signed-in requests from another site fail"
             : 'Access-Control-Allow-Origin set to "*" allows any domain',
-          severity: withCreds ? 'critical' : 'warning',
+          severity: 'warning',
           category: 'security',
           fix: withCreds
-            ? 'Never use credentials with wildcard origin. Set origin to specific trusted domains.'
+            ? 'Set origin to the domains you trust. Echoing back every origin instead would let any site read your users\' data.'
             : "Restrict origin to specific domains: origin: ['https://yourdomain.com']",
         })
       }
@@ -66,24 +66,27 @@ export const corsConfigRule: Rule = {
           line: i + 1,
           column: line.indexOf('origin') + 1,
           message: withCreds
-            ? 'CORS wildcard with credentials allows any site to make authenticated requests'
+            ? "CORS wildcard with credentials: browsers refuse the two together, so signed-in requests from another site fail"
             : 'CORS origin set to "*" allows any domain',
-          severity: withCreds ? 'critical' : 'warning',
+          severity: 'warning',
           category: 'security',
           fix: withCreds
-            ? 'Never use credentials with wildcard origin. Set origin to specific trusted domains.'
+            ? 'Set origin to the domains you trust. Echoing back every origin instead would let any site read your users\' data.'
             : "Restrict origin to specific domains: origin: ['https://yourdomain.com']",
         })
       }
 
       if (/origin\s*:\s*true/.test(line)) {
+        const withCreds = hasCredentialsNearby(file.lines, i, file.commentMap)
         findings.push({
           ruleId: 'cors-config',
           file: file.relativePath,
           line: i + 1,
           column: line.indexOf('origin') + 1,
-          message: 'CORS origin set to true mirrors any requesting origin',
-          severity: 'warning',
+          message: withCreds
+            ? "CORS mirrors any origin and allows credentials — any site can read this API as the user who's signed in"
+            : 'CORS origin set to true mirrors any requesting origin',
+          severity: withCreds ? 'critical' : 'warning',
           category: 'security',
           fix: 'Set origin to specific domains instead of reflecting the request origin',
         })

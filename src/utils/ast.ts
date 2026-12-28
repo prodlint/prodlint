@@ -26,7 +26,7 @@ export type { ParseResult }
 export function parseFile(content: string, fileName: string): ParseResult<File> | null {
   const plugins: any[] = ['decorators']
 
-  if (/\.tsx?$/.test(fileName)) {
+  if (/\.(?:tsx?|[mc]ts)$/.test(fileName)) {
     plugins.push('typescript')
   }
   if (/\.[jt]sx$/.test(fileName)) {
@@ -42,6 +42,7 @@ export function parseFile(content: string, fileName: string): ParseResult<File> 
       sourceType: 'module',
       allowImportExportEverywhere: true,
       allowReturnOutsideFunction: true,
+      errorRecovery: true,
       plugins,
     })
     // a?.b and a?.() are what a.b and a() are to every rule. As types of their own, each place that

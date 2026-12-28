@@ -2,7 +2,7 @@
 
 The [MCP](https://modelcontextprotocol.io) server for [prodlint](https://www.npmjs.com/package/prodlint): production-readiness checks for AI-generated JavaScript and TypeScript, run from inside your AI editor. Your assistant scans the project, reads the findings as data, and fixes them.
 
-This package is a thin launcher, so that `npx -y prodlint-mcp` works as a one-liner; all it does is import `prodlint/mcp`. It's versioned in lockstep with `prodlint` and published from the same release workflow, so it always runs the matching scanner.
+This package is a thin launcher, so that `npx -y prodlint-mcp` works as a one-liner; all it does is import `prodlint/mcp`. It's versioned in lockstep with `prodlint` and published from the same release workflow, and depends on that exact version, so it always runs the matching scanner. `prodlint` has the same `prodlint-mcp` command, so install one of the two globally, not both.
 
 ## Setup
 
@@ -14,7 +14,7 @@ Node.js 18 or later. Every client needs the same two things: the command `npx` a
 claude mcp add prodlint -- npx -y prodlint-mcp
 ```
 
-**Cursor** (`.cursor/mcp.json`), **Windsurf** and **Claude Desktop**:
+**Cursor** (`.cursor/mcp.json`), **Devin Desktop** (formerly Windsurf) and **Claude Desktop**:
 
 ```json
 {

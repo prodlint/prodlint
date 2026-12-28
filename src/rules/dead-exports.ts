@@ -108,7 +108,7 @@ const REEXPORT_NAMED = /\bexport\s*(?:type\s*)?\{([^}]*)\}\s*from\s*['"]([^'"]+)
 // `export * from 'x'`, `export * as ns from 'x'`
 const REEXPORT_ALL = /\bexport\s*\*\s*(?:as\s+([\w$]+)\s*)?from\s*['"]([^'"]+)['"]/g
 
-const MODULE_EXTENSIONS = ['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs']
+const MODULE_EXTENSIONS = ['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'mts', 'cts']
 const MODULE_EXTENSION = /\.(?:[cm]?[jt]s|[jt]sx)$/
 
 /** `a, b as c, type d` → `[['a', 'a'], ['b', 'c'], ['d', 'd']]`: each name and the name it's bound to */
@@ -206,7 +206,7 @@ function createResolver(files: FileContext[], project: ProjectContext): {
     return [
       path,
       // TypeScript's ESM style names the compiled file: ./format.js for format.ts
-      ...(stem === path ? [] : [`${stem}.ts`, `${stem}.tsx`]),
+      ...(stem === path ? [] : [`${stem}.ts`, `${stem}.tsx`, `${stem}.mts`, `${stem}.cts`]),
       ...MODULE_EXTENSIONS.map(ext => `${path}.${ext}`),
       ...MODULE_EXTENSIONS.map(ext => `${index}.${ext}`),
     ].find(candidate => modules.has(candidate))
@@ -223,7 +223,7 @@ function createResolver(files: FileContext[], project: ProjectContext): {
       const isSource = /\.(?:[cm]?ts|tsx)$/.test(target) && !/\.d\.[cm]?ts$/.test(target)
       const path = isSource || target.includes('*') ? null : normalizePath(`${folder}/${target}`)
       if (path === null) continue
-      const stem = path.replace(/\.d\.ts$/, '').replace(MODULE_EXTENSION, '')
+      const stem = path.replace(/\.d\.[cm]?ts$/, '').replace(MODULE_EXTENSION, '')
       const entry = findModule(path) ?? findModule(stem) ??
         findModule(stem.replace(/(^|\/)(?:dist|build|lib|out|esm|cjs)\//, '$1src/'))
       if (entry) packageEntries.add(entry)

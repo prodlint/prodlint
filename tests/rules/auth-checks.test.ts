@@ -49,7 +49,7 @@ describe('auth-checks rule', () => {
 
   it('passes when getServerSession is used', () => {
     const file = makeFile(
-      `import { getServerSession } from 'next-auth'\nexport async function GET() {\n  const session = await getServerSession()\n}`,
+      `import { getServerSession } from 'next-auth'\nexport async function GET() {\n  const session = await getServerSession()\n  if (!session) return new Response(null, { status: 401 })\n}`,
       { relativePath: 'app/api/users/route.ts' },
     )
     const findings = authChecksRule.check(file, makeProject())
@@ -58,7 +58,7 @@ describe('auth-checks rule', () => {
 
   it('passes when auth() is used', () => {
     const file = makeFile(
-      `export async function GET() {\n  const session = await auth()\n}`,
+      `export async function GET() {\n  const session = await auth()\n  if (!session) return new Response(null, { status: 401 })\n}`,
       { relativePath: 'app/api/users/route.ts' },
     )
     const findings = authChecksRule.check(file, makeProject())
@@ -67,11 +67,41 @@ describe('auth-checks rule', () => {
 
   it('passes when getAuth() (Clerk) is used', () => {
     const file = makeFile(
-      `export async function GET() {\n  const { userId } = getAuth(req)\n}`,
+      `export async function GET() {\n  const { userId } = getAuth(req)\n  if (!userId) return new Response(null, { status: 401 })\n}`,
       { relativePath: 'app/api/users/route.ts' },
     )
     const findings = authChecksRule.check(file, makeProject())
     expect(findings).toHaveLength(0)
+  })
+
+  it("doesn't take a session for a check when nothing is done with it", () => {
+    const critical = (body: string) => authChecksRule.check(makeFile(
+      `import { auth } from '@/auth'\nimport jwt from 'jsonwebtoken'\nexport async function DELETE(req) {\n  const { id } = await req.json()\n  ${body}\n  await db.user.delete({ where: { id } })\n}`,
+      { relativePath: 'app/api/users/route.ts' }), makeProject()).map(f => f.severity)
+    for (const idle of ['const session = await auth()', 'const { data } = await supabase.auth.getUser()', "console.log(req.headers.get('authorization'))"]) expect(critical(idle), idle).toEqual(['critical'])
+    for (const used of [
+      'const session = await auth()\n  if (!session) return new Response(null, { status: 401 })',
+      'const { userId } = await auth()\n  await log(userId)',
+      'await auth.protect()',
+      'const { userId } = await auth.protect()',
+      "const user = await stack.getUser({ or: 'throw' })",
+      'const { data } = await supabase.auth.getClaims()\n  if (!data?.claims) return new Response(null, { status: 401 })',
+    ]) expect(critical(used), used).toEqual([])
+    // Anyone can write { "role": "admin" } in a token that's decoded and not verified
+    const decoded = (call: string) => critical(`const user = ${call}(req.headers.get('authorization'))\n  if (user?.role !== 'admin') return new Response(null, { status: 403 })`)
+    expect(decoded('jwt.decode')).toEqual(['warning'])
+    expect(decoded('jwt.verify')).toEqual([])
+  })
+
+  it("reads Clerk's middleware by whether it protects anything", async () => {
+    const route = { 'app/api/items/route.ts': 'export async function POST() {\n  await db.item.create({})\n}\n' }
+    const severity = async (middleware: string) => (await scanFiles({ ...route, 'proxy.ts': `import { clerkMiddleware, createRouteMatcher } from '@clerk/nextjs/server'\n${middleware}\n` }))
+      .findings.filter(f => f.ruleId === 'auth-checks').map(f => f.severity)
+    // "By default, clerkMiddleware will not protect any routes"
+    expect(await severity('export default clerkMiddleware()')).toEqual(['critical'])
+    expect(await severity('// auth.protect() goes here\nexport default clerkMiddleware((auth, req) => { console.log(req.url) })')).toEqual(['critical'])
+    expect(await severity("const open = createRouteMatcher(['/'])\nexport default clerkMiddleware(async (auth, req) => { if (!open(req)) await auth.protect() })")).toEqual(['info'])
+    expect(await severity('export default clerkMiddleware(async auth => { const { userId, redirectToSignIn } = await auth(); if (!userId) return redirectToSignIn() })')).toEqual(['info'])
   })
 
   it('exempts auth routes', () => {
@@ -129,7 +159,7 @@ describe('auth-checks rule', () => {
       (await scanFiles(files)).findings.filter(f => f.ruleId === 'auth-checks').map(f => f.severity)
 
     expect(await severities(route)).toEqual(['critical'])
-    expect(await severities({ ...route, 'proxy.ts': "import { clerkMiddleware } from '@clerk/nextjs/server'\n\nexport default clerkMiddleware()\n" })).toEqual(['info'])
+    expect(await severities({ ...route, 'proxy.ts': "import { clerkMiddleware } from '@clerk/nextjs/server'\n\nexport default clerkMiddleware(async auth => { await auth.protect() })\n" })).toEqual(['info'])
     expect(await severities({ ...route, 'proxy.ts': "export { auth as proxy } from '@/auth'\n" })).toEqual(['info'])
   })
 

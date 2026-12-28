@@ -42,7 +42,7 @@ if (server.packages?.[0] && server.packages[0].version !== version) {
 }
 writeIfChanged('server.json', serverRaw, JSON.stringify(server, null, 2) + '\n');
 
-// packages/prodlint-mcp — version and its dependency range on the scanner.
+// packages/prodlint-mcp — version and the exact scanner version it starts.
 const mcpRel = 'packages/prodlint-mcp/package.json';
 const mcpRaw = fs.readFileSync(path.join(root, mcpRel), 'utf8');
 const mcp = JSON.parse(mcpRaw);
@@ -50,9 +50,9 @@ if (mcp.version !== version) {
   edits.push(`prodlint-mcp version: ${mcp.version} -> ${version}`);
   mcp.version = version;
 }
-if (mcp.dependencies.prodlint !== `^${version}`) {
-  edits.push(`prodlint-mcp deps.prodlint: ${mcp.dependencies.prodlint} -> ^${version}`);
-  mcp.dependencies.prodlint = `^${version}`;
+if (mcp.dependencies.prodlint !== version) {
+  edits.push(`prodlint-mcp deps.prodlint: ${mcp.dependencies.prodlint} -> ${version}`);
+  mcp.dependencies.prodlint = version;
 }
 writeIfChanged(mcpRel, mcpRaw, JSON.stringify(mcp, null, 2) + '\n');
 

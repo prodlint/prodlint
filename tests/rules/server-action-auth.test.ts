@@ -33,10 +33,25 @@ export async function deleteItem(id) {
     const file = makeFile(`'use server'
 export async function updateItem(id, data) {
   const session = await getServerSession()
+  if (!session) throw new Error('Unauthorized')
   await db.update(data)
 }`)
     const findings = serverActionAuthRule.check(file, project)
     expect(findings).toHaveLength(0)
+  })
+
+  // Next.js's guide has the check in a helper of the project's: requireUser(), verifySession()
+  it('follows a helper to a check, and trusts none by its name', async () => {
+    const run = async (helper: string, body: string) => (await scanFiles({
+      'app/actions/items.ts': `'use server'\nimport { requireUser, getPlan } from '@/lib/dal'\nexport async function deleteItem(id) {\n  ${body}\n  await db.delete(items).where({ id })\n}\n`,
+      'lib/dal.ts': helper,
+    })).findings.filter(f => f.ruleId === 'server-action-auth').length
+    const checks = "import { auth } from '@/auth'\nexport async function requireUser() {\n  const session = await auth.api.getSession({ headers: await headers() })\n  const token = (await headers()).get('authorization')\n  if (!token) redirect('/login')\n  return token\n}\n"
+    expect(await run(checks, 'await requireUser()')).toBe(0)
+    // One that looks nothing up, one the action doesn't call, and one that isn't in the project
+    expect(await run("export async function requireUser() { return { id: 1 } }\n", 'await requireUser()')).toBe(1)
+    expect(await run(checks, 'await getPlan(id)')).toBe(1)
+    expect(await run('export const x = 1\n', 'await requireUser()')).toBe(1)
   })
 
   it('ignores non-server-action files', () => {
@@ -104,7 +119,7 @@ export async function submitFeedback(data) {
       (await scanFiles(files)).findings.filter(f => f.ruleId === 'server-action-auth')
 
     expect((await findings(action)).map(f => f.severity)).toEqual(['warning'])
-    const middleware = "import { clerkMiddleware } from '@clerk/nextjs/server'\nexport default clerkMiddleware()\n"
+    const middleware = "import { clerkMiddleware } from '@clerk/nextjs/server'\nexport default clerkMiddleware(async auth => { await auth.protect() })\n"
     expect((await findings({ ...action, 'middleware.ts': middleware })).map(f => f.severity)).toEqual(['info'])
   })
 
@@ -1582,9 +1597,11 @@ export async function b(input) {
     })
 
     it('still reads the real ones', () => {
-      for (const check_ of ["const token = cookies().get('auth-token')", "const store = cookies()\n  const token = store.get('auth')", "const session = await auth()"]) {
+      for (const check_ of ["const token = cookies().get('auth-token')", "const store = cookies()\n  const token = store.get('auth')", "const session = await auth()\n  if (!session) return"]) {
         expect(check(action(`${check_}\n  await db.delete(items)`)), check_).toHaveLength(0)
       }
+      // A session that's looked up and never used again stops nobody
+      expect(check(action('const session = await auth()\n  await db.delete(items)'))).toHaveLength(1)
     })
 
     it('leaves a file Babel can\'t parse to the text', () => {
@@ -2168,7 +2185,7 @@ export async function b(input, ip) { await limiter.limit(ip); return generateTex
         expect(finding?.message, middleware).not.toContain('rate limiting detected')
       }
       // With auth in the same middleware, the message says why it doesn't cover the action
-      const [auth] = await findings({ ...ask, 'middleware.ts': "import { clerkMiddleware } from '@clerk/nextjs/server'\nexport default clerkMiddleware(async (a, r) => { await rateLimit(r) })\nexport const config = { matcher: ['/api/:path*'] }\n" })
+      const [auth] = await findings({ ...ask, 'middleware.ts': "import { clerkMiddleware } from '@clerk/nextjs/server'\nexport default clerkMiddleware(async (a, r) => { await rateLimit(r); await a.protect() })\nexport const config = { matcher: ['/api/:path*'] }\n" })
       expect(auth.severity).toBe('warning')
       expect(auth.message).toContain("matcher doesn't cover pages")
     })
@@ -3730,7 +3747,7 @@ describe('server-action-auth on what goes out and stays out', () => {
     })
 
     it('leaves an action with an auth check alone', () => {
-      expect(check(action(`const session = await auth()\n  ${POST(ORDERS)}`))).toHaveLength(0)
+      expect(check(action(`const session = await auth()\n  if (!session) return\n  ${POST(ORDERS)}`))).toHaveLength(0)
     })
 
     it('works through the scanner', async () => {

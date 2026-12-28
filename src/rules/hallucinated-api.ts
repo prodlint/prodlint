@@ -781,12 +781,6 @@ const HALLUCINATED_APIS: Api[] = [
     isReal: site => site.call.arguments.length > 0,
     pattern: /(?<!\.\.)\.isArray\s*\(\s*\)/,
   },
-  {
-    method: 'hasOwnProperty',
-    fix: 'Use Object.hasOwn() instead of .hasOwnProperty()',
-    isReal: site => receiverEndsWith(site, [/Object$/, /^prototype$/]),
-    pattern: /(?<!Object\.prototype)(?<!\.\.)\.hasOwnProperty\s*\(/,
-  },
 ]
 const API_BY_METHOD = new Map(HALLUCINATED_APIS.map((api, order) => [api.method, { api, order }]))
 const ANY_METHOD = new RegExp(HALLUCINATED_APIS.map(api => api.method).join('|'))

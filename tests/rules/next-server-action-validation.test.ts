@@ -16,7 +16,8 @@ describe('next-server-action-validation rule', () => {
     ].join('\n'), { relativePath: 'src/actions/submit.ts' })
     const findings = nextServerActionValidationRule.check(file, project)
     expect(findings).toHaveLength(1)
-    expect(findings[0].severity).toBe('critical')
+    // As in an API route: the code doesn't show that writing the name as it came does harm
+    expect(findings[0].severity).toBe('warning')
   })
 
   it('allows server action with Zod parse', () => {
@@ -145,6 +146,6 @@ describe('next-server-action-validation rule', () => {
     const severities = (check: string) => nextServerActionValidationRule.check(
       makeFile(`'use server'\nexport async function rename(formData) {\n  const name = formData.get('name')\n  ${check}\n  await save(name)\n}`, { relativePath: 'app/actions.ts' }), makeProject()).map(f => f.severity)
     expect(severities("if (typeof name !== 'string' || name.length > 80) return")).toEqual(['info'])
-    expect(severities('')).toEqual(['critical'])
+    expect(severities('')).toEqual(['warning'])
   })
 })

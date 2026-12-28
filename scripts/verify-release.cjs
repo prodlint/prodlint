@@ -44,7 +44,7 @@ check('package.json mcpName vs server.json name', pkg.mcpName, server.name);
 // `npx -y prodlint-mcp` user to a months-old scanner).
 const mcpPkg = read('packages/prodlint-mcp/package.json');
 check('prodlint-mcp version', mcpPkg.version, pkg.version);
-check('prodlint-mcp dependency on prodlint', mcpPkg.dependencies?.prodlint, `^${pkg.version}`);
+check('prodlint-mcp dependency on prodlint', mcpPkg.dependencies?.prodlint, pkg.version);
 
 // server.json points npx at the launcher, so the registry's npm ownership
 // cross-check reads *that* package's mcpName. A mismatch fails publish with a 400.

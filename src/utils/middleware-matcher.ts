@@ -12,10 +12,9 @@ import { parseFile } from './ast.js'
 export function matcherExcludesApi(content: string, fileName: string): boolean {
   const sources = matcherSources(content, fileName)
   if (!sources || sources.length === 0) return false
-  return sources.every(source => {
-    const matcher = compile(source)
-    return matcher !== null && !matcher.patterns.some(namesApi) && matchesNone(matcher.regexp, apiPaths(matcher.literals))
-  })
+  const matchers = sources.map(compile)
+  if (matchers.some(m => m === null || m.patterns.some(namesApi))) return false
+  return matchesNone(matchers.map(m => [m!.regexp, apiPaths(m!.literals)] as const))
 }
 
 // Far more than any real matcher needs: they take microseconds
@@ -24,9 +23,9 @@ const MATCH_BUDGET_MS = 250
 // Whether the regex matches none of the paths. The regex and the paths both come from the
 // scanned repo, and one like ([^!](?:[^!]+)+!) can backtrack for years, so this runs under vm's
 // timeout, the only one that interrupts a regex. One that runs out can't be read: false.
-function matchesNone(regexp: RegExp, paths: string[]): boolean {
+function matchesNone(matchers: (readonly [RegExp, string[]])[]): boolean {
   try {
-    return runInNewContext('test()', { test: () => !paths.some(path => regexp.test(path)) }, { timeout: MATCH_BUDGET_MS })
+    return runInNewContext('test()', { test: () => !matchers.some(([regexp, paths]) => paths.some(path => regexp.test(path))) }, { timeout: MATCH_BUDGET_MS })
   } catch {
     return false
   }
@@ -158,6 +157,10 @@ function namesApi(pattern: string): boolean {
 // path-to-regexp 6.3.0, which Next.js compiles matcher sources with: its lexer, parser and
 // tokensToRegexp with the default options. Next.js gives a repeated token with no prefix
 // or suffix a / prefix, and matches case-sensitively. null for a source Next.js rejects.
+//
+// Ported from path-to-regexp (https://github.com/pillarjs/path-to-regexp), The MIT License (MIT),
+// Copyright (c) 2014 Blake Embrey (hello@blakeembrey.com). The licence's text is in
+// scripts/notices.cjs, which puts it in the npm package.
 const DELIMITER = '/#?'
 const PREFIXES = './'
 

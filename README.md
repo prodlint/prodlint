@@ -13,7 +13,7 @@ npx prodlint
 ```
 
 ```
-  prodlint v0.11.1
+  prodlint v0.12.0
   Scanned 6 files · 3 critical · 2 warnings · 1 info
 
 app/api/users/route.ts
@@ -43,16 +43,13 @@ lib/stripe.ts
   Overall: 90/100
 
   3 critical · 2 warnings · 1 info
-
-  Add to your README:
-  [![prodlint](https://img.shields.io/badge/prodlint-90%2F100-brightgreen)](https://prodlint.com)
 ```
 
 That's what prodlint prints for the six-file app in [`tests/fixtures/readme-demo`](tests/fixtures/readme-demo). A test fails if this block and the scanner ever disagree.
 
 ## Why?
 
-Vibe coding is the fastest way to build. Shipping fast means knowing your code is production-ready — not just that it compiles. Hardcoded secrets, hallucinated packages, missing auth, and XSS vectors pass type-checks and look correct — but they aren't ready for production.
+Vibe coding is the fastest way to build. Shipping fast means knowing your code is production-ready — not just that it compiles. Hardcoded secrets, missing auth, and XSS vectors pass type-checks and look correct — but they aren't ready for production.
 
 prodlint checks what TypeScript and ESLint don't: **whether your vibe-coded app is ready for production**. It runs next to them, not instead of them.
 
@@ -100,7 +97,7 @@ Node.js 18 or later.
 
 ```jsonc
 {
-  "version": "0.11.1",
+  "version": "0.12.0",
   "scannedPath": ".",                      // the path argument
   "filesScanned": 6,
   "scanDurationMs": 39,
@@ -139,9 +136,9 @@ Each rule has a page with an example and a fix at `https://prodlint.com/rules/<r
 |------|----------------|
 | `secrets` | Hardcoded API keys, tokens, private keys and database URLs with credentials |
 | `auth-checks` | API routes with no authentication check (middleware-aware), in Next.js and in Express, Hono, Fastify and Koa apps |
-| `env-exposure` | Server env vars read in client components; `.env` not in `.gitignore` |
+| `env-exposure` | Server env vars read in client components; a `.env` file that `.gitignore` doesn't cover |
 | `input-validation` | Request body used without validation in an API route |
-| `cors-config` | `Access-Control-Allow-Origin: *`, `cors()` with no config, `origin: true`; critical when the wildcard comes with credentials |
+| `cors-config` | `Access-Control-Allow-Origin: *`, `cors()` with no config, `origin: true`; critical when every origin is mirrored and credentials are allowed |
 | `unsafe-html` | `dangerouslySetInnerHTML`, direct `innerHTML` assignment |
 | `sql-injection` | SQL built with template literals or string concatenation (ORM-aware; knows Prisma's `$queryRaw` tag from a string built for `$queryRawUnsafe()`) |
 | `open-redirect` | User input passed directly to `redirect()` |
@@ -179,7 +176,7 @@ Each rule has a page with an example and a fix at `https://prodlint.com/rules/<r
 | `redirect-in-try-catch` | `redirect()` inside try/catch — Next.js redirect throws, catch swallows it |
 | `missing-revalidation` | Server actions that change data with no `revalidatePath` or `revalidateTag` |
 | `missing-useeffect-cleanup` | `useEffect` with timers, listeners or subscriptions and no cleanup |
-| `hydration-mismatch` | `window`/`Date.now()`/`Math.random()` in server component render path |
+| `hydration-mismatch` | `Date.now()`/`Math.random()` in what a client component renders, `window` in a server component |
 
 ### Performance (6 rules)
 
@@ -260,18 +257,19 @@ jobs:
 ```
 
 Posts a score breakdown as a PR comment, and fails the build when the scan finds critical
-issues or the score is below `threshold`. Each release of the action runs its matching
-prodlint version, so pinning the action (`@v1`, a version tag, or a commit SHA) also pins
-the scanner. The scanner runs from an empty folder, so the scanned repo's `.npmrc` and
+issues or the score is below `threshold`. On a push, or where it can't comment, the same report
+is in the job summary. `@v1` moves to each new release, whose rules may find more. To choose
+when that happens, pin a version tag or a commit SHA: each release of the action runs its
+matching prodlint, which has no dependencies of its own to install. The scanner runs from an empty folder, so the scanned repo's `.npmrc` and
 `node_modules` have no say in what runs. If npm needs a private registry on your runner, set
 it with `NPM_CONFIG_REGISTRY` or in the user-level `.npmrc`.
 
 | Input | Default | Description |
 |-------|---------|-------------|
-| `path` | `.` | Path to scan |
-| `threshold` | `0` | Minimum score to pass (0-100) |
+| `path` | `.` | Path to scan. In a monorepo, scan the root, so that prodlint sees what the packages share |
+| `threshold` | `0` | Minimum score to pass (0-100). Anything else fails the check |
 | `fail-on-critical` | `true` | Fail when the scan finds critical issues; `false` reports them without failing |
-| `ignore` | | Comma-separated glob patterns to ignore |
+| `ignore` | | Comma-separated glob patterns to ignore. A comma inside `{a,b}` belongs to its pattern |
 | `comment` | `true` | Post PR comment with results |
 
 | Output | Description |
@@ -281,7 +279,7 @@ it with `NPM_CONFIG_REGISTRY` or in the user-level `.npmrc`.
 
 ### SARIF + GitHub Code Scanning
 
-Upload prodlint results to GitHub's Security tab. The job needs `security-events: write`, and `|| true` keeps a critical finding from stopping the job before the upload:
+Upload prodlint results to GitHub's Security tab. A private repository needs GitHub Code Security for that. The job needs `security-events: write`, and `|| true` keeps a critical finding from stopping the job before the upload:
 
 ```yaml
 - name: Run prodlint
@@ -330,7 +328,7 @@ Use prodlint inside Cursor, Claude Code, or any MCP-compatible editor:
 claude mcp add prodlint -- npx -y prodlint-mcp
 ```
 
-**Cursor / Windsurf / Claude Desktop:**
+**Cursor / Devin Desktop (formerly Windsurf) / Claude Desktop:**
 ```json
 {
   "mcpServers": {
@@ -418,7 +416,7 @@ Or check your score interactively at [prodlint.com/score](https://prodlint.com/s
 - **MCP setup guide**: [prodlint.com/mcp](https://prodlint.com/mcp)
 - **Working on this repo**: [AGENTS.md](AGENTS.md) for using prodlint, [CLAUDE.md](CLAUDE.md) for how the code is laid out
 
-prodlint is built for the patterns AI coding tools tend to leave behind. Every rule checks for something that breaks in production, not a style nit.
+prodlint is built for the patterns AI coding tools tend to leave behind. Most rules look for a leak, a crash or a slow page; the AI quality ones look for leftovers and inconsistency.
 
 ## Suppression
 
@@ -432,6 +430,8 @@ Suppress an entire file (place at top):
 ```ts
 // prodlint-disable secrets
 ```
+
+In SQL the comment starts with `--`, in a `.env` file with `#`, and between JSX tags it's `{/* prodlint-disable-next-line unsafe-html */}`. The report says how many findings were silenced.
 
 ## Programmatic API
 

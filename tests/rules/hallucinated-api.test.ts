@@ -530,13 +530,12 @@ describe('hallucinated-api rule', () => {
       expect(reported(code)).toEqual(at(code, 's.substr(', 's.trimLeft(', 's.trimRight('))
     })
 
-    it('reports fetch.abort(), a bare .isArray() and .hasOwnProperty(), as before', () => {
+    it('reports fetch.abort() and a bare .isArray(), as before', () => {
       const code = [
         'fetch.abort()',
         'if (value.isArray()) {}',
-        'if (obj.hasOwnProperty(key)) {}',
       ].join('\n')
-      expect(reported(code)).toEqual(at(code, 'fetch.abort(', 'value.isArray(', 'obj.hasOwnProperty('))
+      expect(reported(code)).toEqual(at(code, 'fetch.abort(', 'value.isArray('))
     })
 
     it('leaves alone what only looks like them', () => {
@@ -545,6 +544,8 @@ describe('hallucinated-api rule', () => {
         'if (Array.isArray(value)) {}',
         'if (Object.prototype.hasOwnProperty.call(obj, key)) {}',
         'const own = Object.prototype.hasOwnProperty(key)',
+        // Every object has it, so it was no invention: 271 of 424 findings on fifteen npm packages
+        'if (obj.hasOwnProperty(key)) {}',
         'const data = await res.json()',
         'const text = await response.text()',
       ].join('\n'))).toEqual([])

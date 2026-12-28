@@ -167,6 +167,14 @@ describe('shallow-catch rule', () => {
     expect(findings).toHaveLength(0)
   })
 
+  it.each(['reject(err)', 'logging.error(err)', 'done(null, err)', 'this.log.warn(`failed`, err)', 'events.emit("failed", { err })', 'await report(\n    err,\n  )'])('allows a catch that hands its error on: %s', (body) => {
+    expect(shallowCatchRule.check(makeFile(`try {\n  run()\n} catch (err) {\n  ${body}\n}`), makeProject())).toEqual([])
+  })
+
+  it.each(['return null', 'if (err instanceof TypeError) return null', 'retry()', 'result = null', 'cleanup(errors)', 'log("no luck")'])('still flags a catch that only looks at its error, or drops it: %s', (body) => {
+    expect(shallowCatchRule.check(makeFile(`try {\n  run()\n} catch (err) {\n  ${body}\n}`), makeProject()), body).toHaveLength(1)
+  })
+
   it('allows catch with next(err) (Express middleware)', () => {
     const file = makeFile(`try {\n  doStuff()\n} catch (err) {\n  next(err)\n}`)
     const findings = shallowCatchRule.check(file, project)

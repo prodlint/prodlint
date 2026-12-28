@@ -25,6 +25,22 @@ describe('missing-webhook-verification rule', () => {
     expect(findings).toHaveLength(0)
   })
 
+  // Each provider's own documented handler
+  it.each([
+    ['Clerk', "import { verifyWebhook } from '@clerk/nextjs/webhooks'", 'const event = await verifyWebhook(req)'],
+    ['OpenAI', '', 'const event = await client.webhooks.unwrap(await req.text(), req.headers)'],
+    ['Paddle', '', 'const event = await paddle.webhooks.unmarshal(body, secret, signature)'],
+    ['Polar', "import { validateEvent } from '@polar-sh/sdk/webhooks'", 'const event = validateEvent(body, headers, secret)'],
+  ])('allows a webhook that %s verifies', (_, imports, verify) => {
+    const file = makeFile(`${imports}\nexport async function POST(req) {\n  ${verify}\n  await processEvent(event)\n}`, { relativePath: 'app/api/webhooks/route.ts' })
+    expect(missingWebhookVerificationRule.check(file, project)).toEqual([])
+  })
+
+  it('allows a route in QStash\'s wrapper', () => {
+    const file = makeFile("import { verifySignatureAppRouter } from '@upstash/qstash/nextjs'\nexport const POST = verifySignatureAppRouter(async (req) => { await run(await req.json()) })", { relativePath: 'app/api/webhooks/qstash/route.ts' })
+    expect(missingWebhookVerificationRule.check(file, project)).toEqual([])
+  })
+
   it('allows webhook with svix verification', () => {
     const file = makeFile(`export async function POST(req) {
   const svix = new Webhook(secret)

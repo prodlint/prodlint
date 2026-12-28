@@ -13,7 +13,10 @@ const VERIFICATION_PATTERNS = [
   /constructEvent\s*\(/,           // Stripe
   /webhooks\.verify\s*\(/,         // Clerk, GitHub
   /verify\s*\(/,                   // Generic
-  /verifySignature\s*\(/,          // Generic
+  /verifySignature\w{0,20}\s*\(/,   // Generic, QStash's verifySignatureAppRouter
+  /\bverifyWebhook\w{0,20}\s*\(/,   // Clerk
+  /webhooks\.un(?:wrap|marshal)\s*\(/, // OpenAI, Mux, Dodo, Paddle
+  /\bvalidateEvent\s*\(/,          // Polar
   /validateWebhook\s*\(/,          // Generic
   /svix.*verify/i,                 // Svix (used by Clerk, Resend)
   /crypto\.timingSafeEqual\s*\(/,  // Manual HMAC comparison

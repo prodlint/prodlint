@@ -17,7 +17,7 @@ function makeFinding(overrides: Partial<Finding> = {}): Finding {
 
 function makeResult(overrides: Partial<ScanResult> = {}): ScanResult {
   return {
-    version: '0.11.1',
+    version: '0.12.0',
     scannedPath: '.',
     filesScanned: 5,
     scanDurationMs: 42,
@@ -270,5 +270,28 @@ describe('reportSarif', () => {
 
     expect(sarif.runs[0].results[0].locations[0].physicalLocation.artifactLocation.uri)
       .toBe('src/lib/config.ts')
+  })
+})
+
+describe('a scan with nothing in it, or with something critical', () => {
+  // A folder of Python with a key in it got 100/100, "No issues found!" and a green badge
+  it("gives no score to a folder without JavaScript or TypeScript", () => {
+    const empty = makeResult({ filesScanned: 0 })
+    for (const report of [reportPretty(empty), reportSummary(empty)]) {
+      expect(report).toContain('nothing to score')
+      expect(report).not.toMatch(/100|PASS|No issues found|badge/)
+    }
+  })
+
+  it('still shows findings where no source file was read', () => {
+    const onlyConfig = makeResult({ filesScanned: 0, findings: [makeFinding({ severity: 'critical' })], summary: { critical: 1, warning: 0, info: 0 } })
+    expect(reportPretty(onlyConfig)).toContain('Test finding')
+    expect(reportSummary(onlyConfig)).toContain('FAIL')
+  })
+
+  it("doesn't offer a badge for a project with criticals", () => {
+    expect(reportPretty(makeResult())).toContain('img.shields.io')
+    const critical = makeResult({ overallScore: 90, findings: [makeFinding({ severity: 'critical' })], summary: { critical: 1, warning: 0, info: 0 } })
+    expect(reportPretty(critical)).not.toContain('img.shields.io')
   })
 })

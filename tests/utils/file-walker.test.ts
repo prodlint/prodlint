@@ -80,7 +80,7 @@ describe('buildProjectContext — dependency discovery', () => {
 // Next.js 16 renamed middleware.ts to proxy.ts: the same file, exporting `proxy` or a default
 const CLERK = `import { clerkMiddleware } from '@clerk/nextjs/server'
 
-export default clerkMiddleware()
+export default clerkMiddleware(async auth => { await auth.protect() })
 
 export const config = {
   matcher: ['/((?!_next|favicon.ico).*)', '/(api|trpc)(.*)'],
@@ -169,6 +169,7 @@ const ratelimit = new Ratelimit({ redis: Redis.fromEnv(), limiter: Ratelimit.sli
 export default clerkMiddleware(async (auth, req) => {
   const { success } = await ratelimit.limit(req.headers.get('x-forwarded-for') ?? 'anonymous')
   if (!success) return new Response('Too many requests', { status: 429 })
+  await auth.protect()
 })
 `,
     })
@@ -252,7 +253,7 @@ describe('buildProjectContext — the auth middleware matcher', () => {
   it("reads a Next.js 16 proxy's matcher, and Next.js's examples/auth", async () => {
     for (const [name, content] of Object.entries({
       'proxy.ts': `export { auth as proxy } from '@/auth'\n${OFF_API}`,
-      'src/proxy.ts': `import { clerkMiddleware } from '@clerk/nextjs/server'\n\nexport default clerkMiddleware()\n${OFF_API}`,
+      'src/proxy.ts': `import { clerkMiddleware } from '@clerk/nextjs/server'\n\nexport default clerkMiddleware(async auth => { await auth.protect() })\n${OFF_API}`,
       // next-js examples/auth/middleware.ts
       'middleware.ts': 'export { auth as default } from "./auth";\n\n// Optionally, don\'t invoke Middleware on some paths\nexport const config = {\n  matcher: ["/((?!api|_next/static|_next/image|favicon.ico).*)"],\n};\n',
     })) {
